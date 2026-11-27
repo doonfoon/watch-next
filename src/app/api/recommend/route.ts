@@ -38,6 +38,7 @@ export async function POST(req: Request) {
       modifier: typeof body.modifier === "string" ? body.modifier.slice(0, MAX_MODIFIER) : undefined,
       minImdb: rating(body.minImdb, 10),
       minTmdb: rating(body.minTmdb, 10),
+      limit: typeof body.limit === "number" && Number.isInteger(body.limit) ? body.limit : undefined,
     });
     return NextResponse.json(response);
   } catch (err) {

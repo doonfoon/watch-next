@@ -38,6 +38,8 @@ export interface RecommendRequest {
   modifier?: string;
   minImdb?: number;
   minTmdb?: number;
+  /** How many results to return (default 24). The client asks for more when it hides films you've seen. */
+  limit?: number;
 }
 
 export interface Recommendation {
@@ -87,6 +89,7 @@ const MAX_KEYWORD_TRAITS = 8;
 const WRITING_JOBS = new Set(["Screenplay", "Writer", "Story", "Novel", "Author", "Characters"]);
 const TOP_CAST = 6;
 const RESULT_LIMIT = 24;
+const MAX_RESULT_LIMIT = 60;
 const RERANK_LIMIT = 30;
 const MIN_TMDB_VOTES = 50;
 /** Minimum common-thread score (0–1) for a result when the picks share something. */
@@ -582,14 +585,15 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   const imdb = new Map<number, number | null>();
   const kept: Scored[] = [];
   const BATCH = 8;
-  for (let i = 0; i < scored.length && kept.length < RESULT_LIMIT; i += BATCH) {
+  const limit = Math.min(MAX_RESULT_LIMIT, Math.max(1, req.limit ?? RESULT_LIMIT));
+  for (let i = 0; i < scored.length && kept.length < limit; i += BATCH) {
     const batch = scored.slice(i, i + BATCH);
     if (wantImdb) {
       const ratings = await Promise.all(batch.map((s) => getImdbRating(s.details.imdb_id)));
       batch.forEach((s, j) => imdb.set(s.details.id, ratings[j]));
     }
     for (const s of batch) {
-      if (kept.length >= RESULT_LIMIT) break;
+      if (kept.length >= limit) break;
       if (wantImdb && req.minImdb) {
         const r = imdb.get(s.details.id);
         if (r === null || r === undefined || r < req.minImdb) {
