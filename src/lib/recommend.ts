@@ -11,6 +11,7 @@ import {
   type Keyword,
   type MovieDetails,
   type MovieSummary,
+  type Provider,
 } from "./tmdb";
 
 // ---------------------------------------------------------------------------
@@ -38,6 +39,24 @@ export interface RecommendRequest {
   modifier?: string;
   minImdb?: number;
   minTmdb?: number;
+  /** ISO 3166-1 country for where-to-watch data, e.g. "US". */
+  region?: string;
+  /** Only keep movies streaming on these TMDB provider ids. */
+  services?: number[];
+}
+
+export interface WatchProvider {
+  id: number;
+  name: string;
+  logo: string | null;
+}
+
+export interface WhereToWatch {
+  /** TMDB's watch page for the movie (links out to each service; data by JustWatch). */
+  link: string | null;
+  stream: WatchProvider[];
+  rent: WatchProvider[];
+  buy: WatchProvider[];
 }
 
 export interface Recommendation {
@@ -57,10 +76,13 @@ export interface Recommendation {
   matched: string[]; // labels of shared traits this movie has
   reasons: string[];
   aiReason: string | null;
+  watch: WhereToWatch | null;
 }
 
 export interface RecommendResponse {
   traits: Trait[];
+  /** One-line description of what the pack shares, e.g. "1990s crime thrillers with themes of heist…". */
+  summary: string | null;
   results: Recommendation[];
   notes: string[];
   /** What we applied from the "but…" box, e.g. "Funnier", "Not like Tenet (2020)". */
@@ -257,6 +279,96 @@ const traitKey = (t: Trait) => Number(t.id.split(":")[1]);
 // ---------------------------------------------------------------------------
 // Pipeline
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Pack summary
+// ---------------------------------------------------------------------------
+
+/** [adjective form, plural noun form] for each TMDB genre. */
+const GENRE_WORDS: Record<string, [string, string]> = {
+  Action: ["action", "action movies"],
+  Adventure: ["adventure", "adventures"],
+  Animation: ["animated", "animated films"],
+  Comedy: ["comedic", "comedies"],
+  Crime: ["crime", "crime stories"],
+  Documentary: ["documentary", "documentaries"],
+  Drama: ["dramatic", "dramas"],
+  Family: ["family", "family films"],
+  Fantasy: ["fantasy", "fantasies"],
+  History: ["historical", "history films"],
+  Horror: ["horror", "horror films"],
+  Music: ["musical", "music films"],
+  Mystery: ["mystery", "mysteries"],
+  Romance: ["romantic", "romances"],
+  "Science Fiction": ["sci-fi", "sci-fi films"],
+  Thriller: ["thriller", "thrillers"],
+  War: ["war", "war films"],
+  Western: ["western", "westerns"],
+};
+/** Which genre reads best as the noun ("crime thrillers", not "thriller crime stories"). */
+const NOUN_PREFERENCE = [
+  "Thriller", "Drama", "Comedy", "Horror", "Mystery", "Western", "Romance", "Documentary", "Fantasy",
+  "Adventure", "Science Fiction", "Crime", "Action", "Animation", "Family", "History", "War", "Music",
+];
+
+function joinList(xs: string[]): string {
+  return xs.length <= 1 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
+}
+
+/** Turn the active shared traits into one readable sentence. */
+export function describeThread(active: Trait[]): string | null {
+  if (!active.length) return null;
+  const of = (c: TraitCategory) => active.filter((t) => t.category === c).sort((a, b) => b.count - a.count);
+
+  const genres = of("genre")
+    .map((t) => t.label)
+    .filter((g) => GENRE_WORDS[g])
+    .slice(0, 3);
+  let phrase = "movies";
+  if (genres.length) {
+    const noun = [...genres].sort((a, b) => NOUN_PREFERENCE.indexOf(a) - NOUN_PREFERENCE.indexOf(b))[0];
+    phrase = [...genres.filter((g) => g !== noun).map((g) => GENRE_WORDS[g][0]), GENRE_WORDS[noun][1]].join(" ");
+  }
+  const lang = of("language")[0];
+  if (lang) phrase = `${lang.label}-language ${phrase}`;
+  const era = of("era")[0];
+  if (era) phrase = `${era.label} ${phrase}`;
+
+  const parts = [phrase];
+  const themes = of("keyword").slice(0, 3).map((t) => t.label.toLowerCase());
+  if (themes.length) parts.push(`with themes of ${joinList(themes)}`);
+
+  const maker = of("director")[0] ?? of("writer")[0];
+  const star = of("cast")[0];
+  let tail = "";
+  if (maker) tail = `, plus a ${maker.label} streak`;
+  else if (star) tail = `, starring ${star.label}`;
+
+  const sentence = parts.join(" ") + tail;
+  return sentence.charAt(0).toUpperCase() + sentence.slice(1) + ".";
+}
+
+// ---------------------------------------------------------------------------
+// Where to watch
+// ---------------------------------------------------------------------------
+
+function whereToWatch(d: MovieDetails, region: string | undefined): WhereToWatch | null {
+  const r = region ? d["watch/providers"]?.results?.[region] : undefined;
+  if (!r) return null;
+  const map = (ps: Provider[] | undefined) => {
+    const seen = new Set<number>();
+    return [...(ps ?? [])]
+      .sort((a, b) => (a.display_priority ?? 999) - (b.display_priority ?? 999))
+      .filter((p) => (seen.has(p.provider_id) ? false : (seen.add(p.provider_id), true)))
+      .map((p) => ({ id: p.provider_id, name: p.provider_name, logo: posterUrl(p.logo_path, "w92") }));
+  };
+  return {
+    link: r.link ?? null,
+    stream: map([...(r.flatrate ?? []), ...(r.free ?? []), ...(r.ads ?? [])]),
+    rent: map(r.rent),
+    buy: map(r.buy),
+  };
+}
 
 /** Look up a "not like …" title on TMDB. */
 async function resolveTitle(title: string): Promise<MovieDetails | null> {
@@ -475,6 +587,8 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     reasons: string[];
   }
   let filteredByRating = 0;
+  let filteredByServices = 0;
+  const services = new Set(req.region ? (req.services ?? []) : []);
   let scored: Scored[] = [];
   details.forEach((d, i) => {
     if (!d) return;
@@ -483,6 +597,13 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     if (req.minTmdb && ((d.vote_count ?? 0) < MIN_TMDB_VOTES || (d.vote_average ?? 0) < req.minTmdb)) {
       filteredByRating++;
       return;
+    }
+    if (services.size) {
+      const streams = whereToWatch(d, req.region)?.stream ?? [];
+      if (!streams.some((p) => services.has(p.id))) {
+        filteredByServices++;
+        return;
+      }
     }
 
     const f = featuresOf(d);
@@ -600,6 +721,13 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       kept.push(s);
     }
   }
+  if (filteredByServices) {
+    notes.push(
+      `${filteredByServices} match${filteredByServices === 1 ? " isn’t" : "es aren’t"} streaming on your services, so ${
+        filteredByServices === 1 ? "it was" : "they were"
+      } hidden.`,
+    );
+  }
   if (filteredByRating) {
     notes.push(`${filteredByRating} match${filteredByRating === 1 ? " was" : "es were"} hidden by your rating filters.`);
   }
@@ -625,8 +753,9 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
         .map((t) => t.label),
       reasons: s.reasons,
       aiReason: aiReasons.get(d.id) ?? null,
+      watch: whereToWatch(d, req.region),
     };
   });
 
-  return { traits, results, notes, understood, notUnderstood };
+  return { traits, summary: describeThread(active), results, notes, understood, notUnderstood };
 }

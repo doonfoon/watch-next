@@ -9,6 +9,7 @@ import { IMDB_OPTIONS, Refine, TMDB_OPTIONS } from "./Refine";
 import { EmptyTrail, LoadingTrail, MovieDrawer, ResultCard, ResultsSkeleton } from "./Results";
 import { SearchBox } from "./SearchBox";
 import { Traits } from "./Traits";
+import { useWatchPrefs, WatchButton, WatchSettings } from "./WatchSettings";
 import type { Movie, Recommendation, RecommendResponse } from "./types";
 
 const SAMPLE_PACKS: { name: string; blurb: string; movies: [string, string][] }[] = [
@@ -49,6 +50,12 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Recommendation | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [watchPrefs, setWatchPrefs] = useWatchPrefs();
+  const [watchOpen, setWatchOpen] = useState(false);
+  // hunt() reads the latest prefs without needing to be recreated.
+  const watchRef = useRef(watchPrefs);
+  watchRef.current = watchPrefs;
+  const watchAtOpen = useRef("");
 
   const searchRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLElement>(null);
@@ -82,6 +89,8 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
             modifier: p.modifier,
             minImdb: features.imdb ? p.minImdb : undefined,
             minTmdb: p.minTmdb,
+            region: watchRef.current.region,
+            services: watchRef.current.onlyMine ? watchRef.current.services : undefined,
           }),
         });
         const json = await res.json();
@@ -333,6 +342,15 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
               setMinTmdb={setMinTmdb}
               imdbEnabled={features.imdb}
               onSubmit={() => ready && startHunt()}
+              extra={
+                <WatchButton
+                  prefs={watchPrefs}
+                  onClick={() => {
+                    watchAtOpen.current = JSON.stringify(watchPrefs);
+                    setWatchOpen(true);
+                  }}
+                />
+              }
             />
             <div className="mt-5 hidden items-center gap-4 sm:flex">
               <button
@@ -368,7 +386,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                 </div>
               )}
 
-              {data && <Traits traits={data.traits} disabled={disabled} onToggle={toggleTrait} busy={loading} />}
+              {data && <Traits traits={data.traits} summary={data.summary} disabled={disabled} onToggle={toggleTrait} busy={loading} />}
 
               <div>
                 <div className="flex flex-wrap items-end justify-between gap-3">
@@ -415,7 +433,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                   {data && data.results.length > 0 && (
                     <ul className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 lg:grid-cols-4">
                       {data.results.map((r, i) => (
-                        <ResultCard key={r.id} r={r} index={i} onOpen={() => setSelected(r)} />
+                        <ResultCard key={r.id} r={r} index={i} onOpen={() => setSelected(r)} myServices={watchPrefs.services} />
                       ))}
                     </ul>
                   )}
@@ -472,11 +490,27 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
           r={selected}
           onClose={() => setSelected(null)}
           inPack={picks.some((p) => p.id === selected.id)}
+          myServices={watchPrefs.services}
+          region={watchPrefs.region}
           packFull={full}
           onAddToPack={() => {
             addPick({ id: selected.id, title: selected.title, year: selected.year, poster: selected.poster });
             showToast(`${selected.title} joined your pack`);
             setSelected(null);
+          }}
+        />
+      )}
+
+      {watchOpen && (
+        <WatchSettings
+          prefs={watchPrefs}
+          onChange={setWatchPrefs}
+          onClose={() => {
+            setWatchOpen(false);
+            // Re-run the current hunt if the settings that affect results changed.
+            if (data && !stale && JSON.stringify(watchRef.current) !== watchAtOpen.current) {
+              hunt({ picks, modifier, minImdb, minTmdb, disabled }, { scroll: false });
+            }
           }}
         />
       )}

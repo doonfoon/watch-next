@@ -5,7 +5,12 @@
 import { useEffect, useRef, useState } from "react";
 import { PawPrint, WolfHead } from "./art";
 import { CheckIcon, ClockIcon, ExternalIcon, PlusIcon, SparkIcon, StarIcon, XIcon } from "./icons";
-import type { Recommendation } from "./types";
+import type { Recommendation, WatchProvider } from "./types";
+
+/** User's own services first, then by popularity. */
+function sortMine(ps: WatchProvider[], mine: number[]) {
+  return [...ps].sort((a, b) => Number(mine.includes(b.id)) - Number(mine.includes(a.id)));
+}
 
 function formatRuntime(min: number | null) {
   if (!min) return null;
@@ -14,8 +19,19 @@ function formatRuntime(min: number | null) {
   return h ? `${h}h ${m.toString().padStart(2, "0")}m` : `${m}m`;
 }
 
-export function ResultCard({ r, index, onOpen }: { r: Recommendation; index: number; onOpen: () => void }) {
+export function ResultCard({
+  r,
+  index,
+  onOpen,
+  myServices,
+}: {
+  r: Recommendation;
+  index: number;
+  onOpen: () => void;
+  myServices: number[];
+}) {
   const why = r.aiReason ?? r.reasons[0];
+  const streams = sortMine(r.watch?.stream ?? [], myServices);
   return (
     <li className="animate-rise" style={{ animationDelay: `${Math.min(index, 12) * 35}ms` }}>
       <button
@@ -54,6 +70,24 @@ export function ResultCard({ r, index, onOpen }: { r: Recommendation; index: num
             {[r.year, formatRuntime(r.runtime)].filter(Boolean).join(" · ")}
           </p>
           {why && <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-mist-300">{why}</p>}
+          {streams.length > 0 && (
+            <div className="mt-2 flex items-center gap-1.5" aria-label={`Streaming on ${streams.map((p) => p.name).join(", ")}`}>
+              {streams.slice(0, 4).map((p) =>
+                p.logo ? (
+                  <img
+                    key={p.id}
+                    src={p.logo}
+                    alt=""
+                    title={p.name}
+                    className={`h-5 w-5 rounded-md ${
+                      myServices.includes(p.id) ? "ring-2 ring-amber-glow-400" : "opacity-75"
+                    }`}
+                  />
+                ) : null,
+              )}
+              {streams.length > 4 && <span className="text-[11px] text-mist-500">+{streams.length - 4}</span>}
+            </div>
+          )}
         </div>
       </button>
     </li>
@@ -123,12 +157,16 @@ export function MovieDrawer({
   onAddToPack,
   inPack,
   packFull,
+  myServices,
+  region,
 }: {
   r: Recommendation;
   onClose: () => void;
   onAddToPack: () => void;
   inPack: boolean;
   packFull: boolean;
+  myServices: number[];
+  region: string;
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -229,6 +267,59 @@ export function MovieDrawer({
                 </li>
               ))}
             </ul>
+          </section>
+
+          <section className="mt-6">
+            <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-mist-500">
+              Where to watch <span className="normal-case tracking-normal">({region})</span>
+            </h3>
+            {r.watch && (r.watch.stream.length || r.watch.rent.length || r.watch.buy.length) ? (
+              <div className="mt-2.5 space-y-2.5">
+                {(
+                  [
+                    ["Stream", r.watch.stream],
+                    ["Rent", r.watch.rent],
+                    ["Buy", r.watch.buy],
+                  ] as const
+                ).map(([label, list]) =>
+                  list.length ? (
+                    <div key={label} className="flex items-start gap-3">
+                      <span className="w-14 flex-none pt-1 text-xs text-mist-500">{label}</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {sortMine(list, myServices).slice(0, 8).map((p) => {
+                          const mine = myServices.includes(p.id);
+                          return (
+                            <span
+                              key={p.id}
+                              className={`inline-flex items-center gap-1.5 rounded-full py-0.5 pl-0.5 pr-2.5 text-xs ring-1 ${
+                                mine ? "bg-amber-glow-400/10 text-amber-glow-200 ring-amber-glow-400/40" : "bg-white/5 text-mist-200 ring-white/10"
+                              }`}
+                            >
+                              {p.logo ? <img src={p.logo} alt="" className="h-5 w-5 rounded-full" /> : null}
+                              {p.name}
+                              {mine && <CheckIcon className="h-3 w-3" />}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null,
+                )}
+                {r.watch.link && (
+                  <a
+                    href={r.watch.link}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs text-mist-400 hover:text-mist-100"
+                  >
+                    See all options <ExternalIcon className="h-3 w-3" />
+                  </a>
+                )}
+                <p className="text-[11px] text-mist-500">Streaming data by JustWatch.</p>
+              </div>
+            ) : (
+              <p className="mt-2 text-sm text-mist-400">Not available to stream, rent or buy in {region} right now.</p>
+            )}
           </section>
 
           {r.overview && (

@@ -32,6 +32,7 @@ export function Refine({
   setMinTmdb,
   imdbEnabled,
   onSubmit,
+  extra,
 }: {
   modifier: string;
   setModifier: (v: string) => void;
@@ -41,6 +42,8 @@ export function Refine({
   setMinTmdb: (v: number) => void;
   imdbEnabled: boolean;
   onSubmit: () => void;
+  /** Extra controls shown along the bottom of the panel. */
+  extra?: React.ReactNode;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const current = phrasesOf(modifier).map((p) => p.toLowerCase());
@@ -149,6 +152,7 @@ export function Refine({
           ))}
         </fieldset>
       </div>
+      {extra && <div className="mt-4 border-t border-white/[0.06] pt-4">{extra}</div>}
     </div>
   );
 }

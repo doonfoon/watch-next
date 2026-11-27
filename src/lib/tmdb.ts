@@ -46,6 +46,23 @@ export interface MovieSummary {
   adult?: boolean;
 }
 
+export interface Provider {
+  provider_id: number;
+  provider_name: string;
+  logo_path: string | null;
+  display_priority?: number;
+}
+
+/** One country's entry from TMDB's watch/providers (data by JustWatch). */
+export interface RegionProviders {
+  link?: string;
+  flatrate?: Provider[];
+  free?: Provider[];
+  ads?: Provider[];
+  rent?: Provider[];
+  buy?: Provider[];
+}
+
 export interface MovieDetails extends MovieSummary {
   genres: Genre[];
   runtime?: number;
@@ -54,6 +71,7 @@ export interface MovieDetails extends MovieSummary {
   credits?: { cast: CastMember[]; crew: CrewMember[] };
   recommendations?: { results: MovieSummary[] };
   similar?: { results: MovieSummary[] };
+  "watch/providers"?: { results: Record<string, RegionProviders> };
 }
 
 interface Paged<T> {
@@ -107,7 +125,7 @@ export async function searchMovies(query: string): Promise<MovieSummary[]> {
 export function getMovieDetails(id: number, extra: ("recommendations" | "similar")[] = []): Promise<MovieDetails> {
   return tmdb<MovieDetails>(`/movie/${id}`, {
     language: "en-US",
-    append_to_response: ["credits", "keywords", ...extra].join(","),
+    append_to_response: ["credits", "keywords", "watch/providers", ...extra].join(","),
   });
 }
 
@@ -146,6 +164,12 @@ export async function discover(opts: {
     page: 1,
   });
   return data.results;
+}
+
+/** Streaming services available in a country, most popular first. */
+export async function getProviderList(region: string): Promise<Provider[]> {
+  const data = await tmdb<{ results: Provider[] }>("/watch/providers/movie", { watch_region: region, language: "en-US" });
+  return [...data.results].sort((a, b) => (a.display_priority ?? 999) - (b.display_priority ?? 999));
 }
 
 /** Resolve a free-text theme ("time travel") to a TMDB keyword id. */

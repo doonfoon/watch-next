@@ -16,11 +16,13 @@ const ORDER: TraitCategory[] = ["genre", "keyword", "director", "writer", "cast"
 /** What the pack has in common. Each trait toggles on/off. */
 export function Traits({
   traits,
+  summary,
   disabled,
   onToggle,
   busy,
 }: {
   traits: Trait[];
+  summary: string | null;
   disabled: string[];
   onToggle: (id: string) => void;
   busy: boolean;
@@ -43,6 +45,12 @@ export function Traits({
           {ignored ? `${ignored} ignored · ` : ""}Tap a trait to stop hunting for it
         </p>
       </div>
+      {summary && (
+        <p className="mt-3 font-display text-lg leading-snug text-frost-200 sm:text-xl">
+          <span className="text-mist-400">Your pack: </span>
+          {summary}
+        </p>
+      )}
       <dl className="mt-4 space-y-3">
         {ORDER.map((cat) => {
           const ts = traits.filter((t) => t.category === cat);

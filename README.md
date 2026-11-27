@@ -11,6 +11,11 @@ share that thread, not just ones similar to one of them.
   "hidden gems", "not like Tenet", "set on a boat"… Understood by built-in rules, so it's free
   (`src/lib/modifiers.ts`). Anything else is tried as a TMDB theme keyword; if an Anthropic key is
   configured, Claude handles whatever the rules can't.
+- **Pack summary:** one line describing the common thread, e.g. "1990s crime thrillers with themes
+  of heist and nonlinear timeline, plus a Quentin Tarantino streak."
+- **Where to watch:** each result shows which services stream it in your country (TMDB, data by
+  JustWatch). Pick your services once (saved on your device) and optionally show only what you can
+  stream.
 - **Minimum IMDb / TMDB rating filters.** IMDb ratings come from OMDb. *(IMDb optional)*
 - **One-off searches:** nothing is saved; swap a movie out or start over any time. Click any
   result for details and **Add to pack** to keep exploring from it.
@@ -69,6 +74,7 @@ src/lib/steer.ts              optional Claude fallback for phrases the rules don
 src/lib/recommend.ts          common thread, candidates, scoring, filters
 src/app/api/search/route.ts   GET  /api/search?q=...
 src/app/api/recommend/route.ts POST /api/recommend { movies, disabledTraits?, modifier?, minImdb?, minTmdb? }
+src/app/api/providers/route.ts GET  /api/providers?region=US (streaming services list)
 src/app/api/movies/route.ts   GET  /api/movies?ids=... (restores shared links)
 src/components/WolfpackPicks.tsx  the page: hero, pack, refine, results, share
 src/components/{SearchBox,Pack,Refine,Traits,Results}.tsx  UI pieces
