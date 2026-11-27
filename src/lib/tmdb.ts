@@ -47,6 +47,7 @@ export interface MovieSummary {
 export interface MovieDetails extends MovieSummary {
   genres: Genre[];
   runtime?: number;
+  imdb_id?: string | null;
   keywords?: { keywords: Keyword[] };
   credits?: { cast: CastMember[]; crew: CrewMember[] };
   recommendations?: { results: MovieSummary[] };
@@ -116,11 +117,21 @@ export async function getPersonMovies(personId: number, role: "Director" | "Writ
   return data.crew.filter((c) => (role === "Director" ? c.job === "Director" : c.department === "Writing"));
 }
 
-export async function discoverByKeywords(keywordIds: number[], genreIds: number[]): Promise<MovieSummary[]> {
-  if (keywordIds.length === 0) return [];
+export async function discover(opts: {
+  keywordIds?: number[];
+  genreIds?: number[];
+  withoutGenreIds?: number[];
+  minYear?: number;
+  maxYear?: number;
+  maxRuntime?: number;
+}): Promise<MovieSummary[]> {
   const data = await tmdb<Paged<MovieSummary>>("/discover/movie", {
-    with_keywords: keywordIds.join("|"), // OR
-    with_genres: genreIds.join("|"),
+    with_keywords: opts.keywordIds?.join("|"), // "|" = OR
+    with_genres: opts.genreIds?.join("|"),
+    without_genres: opts.withoutGenreIds?.join(","),
+    "primary_release_date.gte": opts.minYear ? `${opts.minYear}-01-01` : undefined,
+    "primary_release_date.lte": opts.maxYear ? `${opts.maxYear}-12-31` : undefined,
+    "with_runtime.lte": opts.maxRuntime,
     sort_by: "vote_count.desc",
     include_adult: "false",
     "vote_count.gte": 100,
@@ -128,6 +139,36 @@ export async function discoverByKeywords(keywordIds: number[], genreIds: number[
   });
   return data.results;
 }
+
+/** Resolve a free-text theme ("time travel") to a TMDB keyword id. */
+export async function findKeyword(query: string): Promise<Keyword | null> {
+  const data = await tmdb<Paged<Keyword>>("/search/keyword", { query, page: 1 });
+  const exact = data.results.find((k) => k.name.toLowerCase() === query.toLowerCase());
+  return exact ?? data.results[0] ?? null;
+}
+
+/** TMDB's fixed movie genre list. */
+export const GENRES: Genre[] = [
+  { id: 28, name: "Action" },
+  { id: 12, name: "Adventure" },
+  { id: 16, name: "Animation" },
+  { id: 35, name: "Comedy" },
+  { id: 80, name: "Crime" },
+  { id: 99, name: "Documentary" },
+  { id: 18, name: "Drama" },
+  { id: 10751, name: "Family" },
+  { id: 14, name: "Fantasy" },
+  { id: 36, name: "History" },
+  { id: 27, name: "Horror" },
+  { id: 10402, name: "Music" },
+  { id: 9648, name: "Mystery" },
+  { id: 10749, name: "Romance" },
+  { id: 878, name: "Science Fiction" },
+  { id: 10770, name: "TV Movie" },
+  { id: 53, name: "Thriller" },
+  { id: 10752, name: "War" },
+  { id: 37, name: "Western" },
+];
 
 export function posterUrl(path: string | null | undefined, size: "w92" | "w185" | "w342" = "w185"): string | null {
   return path ? `${IMAGE_BASE}/${size}${path}` : null;
