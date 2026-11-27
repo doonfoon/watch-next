@@ -2,17 +2,25 @@
 
 /* eslint-disable @next/next/no-img-element -- TMDB posters are already sized by the CDN */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-interface SearchResult {
+interface Movie {
   id: number;
   title: string;
   year: string | null;
   poster: string | null;
 }
 
-type Sentiment = "loved" | "hated";
-type Pick = SearchResult & { sentiment: Sentiment };
+type TraitCategory = "genre" | "keyword" | "director" | "writer" | "cast" | "era" | "language";
+
+interface Trait {
+  id: string;
+  category: TraitCategory;
+  label: string;
+  count: number;
+  total: number;
+  movies: string[];
+}
 
 interface Recommendation {
   id: number;
@@ -25,69 +33,55 @@ interface Recommendation {
   imdbUrl: string | null;
   letterboxdUrl: string;
   score: number;
+  matched: string[];
   reasons: string[];
   aiReason: string | null;
-  warnings: string[];
 }
 
 interface Response {
+  traits: Trait[];
   results: Recommendation[];
   notes: string[];
   steering: { themes: string[] } | null;
 }
 
-type Weights = { genre: number; vibe: number; director: number; writer: number; cast: number };
-
-const WEIGHT_LABELS: { key: keyof Weights; label: string; hint: string }[] = [
-  { key: "genre", label: "Genre", hint: "Comedy, horror, sci-fi…" },
-  { key: "vibe", label: "Vibe", hint: "Themes, mood, setting" },
-  { key: "director", label: "Directors", hint: "Same filmmakers" },
-  { key: "writer", label: "Writers", hint: "Same screenwriters" },
-  { key: "cast", label: "Cast", hint: "Same actors" },
-];
-
-const DEFAULT_WEIGHTS: Weights = { genre: 1, vibe: 1.5, director: 1, writer: 0.8, cast: 0.5 };
+const MIN_PICKS = 2;
+const MAX_PICKS = 5;
+const SUGGESTED_PICKS = 3;
 const IMDB_OPTIONS = [0, 6, 6.5, 7, 7.5, 8, 8.5];
 const TMDB_OPTIONS = [0, 6, 6.5, 7, 7.5, 8];
-const MODIFIER_EXAMPLES = ["funnier", "set in space", "under 2 hours", "from before 1990", "less violent", "more romantic"];
-const STORAGE_KEY = "watch-next:picks:v2";
+const MODIFIER_EXAMPLES = ["funnier", "shorter", "darker", "more recent", "less violent", "not in English"];
 
-function usePersistentPicks() {
-  const [picks, setPicks] = useState<Pick[]>([]);
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem("watch-next:picks");
-      if (saved) {
-        const parsed = JSON.parse(saved) as (SearchResult & { sentiment?: Sentiment })[];
-        setPicks(parsed.map((p) => ({ ...p, sentiment: p.sentiment ?? "loved" })));
-      }
-    } catch {}
-  }, []);
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(picks));
-    } catch {}
-  }, [picks]);
-  return [picks, setPicks] as const;
-}
+const CATEGORY_LABEL: Record<TraitCategory, string> = {
+  genre: "Genre",
+  keyword: "Vibe & themes",
+  director: "Director",
+  writer: "Writer",
+  cast: "Cast",
+  era: "Era",
+  language: "Language",
+};
+const CATEGORY_ORDER: TraitCategory[] = ["genre", "keyword", "director", "writer", "cast", "era", "language"];
 
 export default function WatchNext({ features }: { features: { ai: boolean; imdb: boolean } }) {
+  const [picks, setPicks] = useState<Movie[]>([]);
   const [query, setQuery] = useState("");
-  const [suggestions, setSuggestions] = useState<SearchResult[]>([]);
+  const [suggestions, setSuggestions] = useState<Movie[]>([]);
   const [open, setOpen] = useState(false);
-  const [addAs, setAddAs] = useState<Sentiment>("loved");
-  const [picks, setPicks] = usePersistentPicks();
   const [modifier, setModifier] = useState("");
   const [minImdb, setMinImdb] = useState(0);
   const [minTmdb, setMinTmdb] = useState(0);
-  const [weights, setWeights] = useState<Weights>(DEFAULT_WEIGHTS);
+  const [disabled, setDisabled] = useState<string[]>([]);
   const [data, setData] = useState<Response | null>(null);
+  const [searchedPicks, setSearchedPicks] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const searchId = useRef(0);
+  const requestId = useRef(0);
+  const inputRef = useRef<HTMLInputElement>(null);
 
-  const loved = picks.filter((p) => p.sentiment === "loved");
-  const hated = picks.filter((p) => p.sentiment === "hated");
+  const pickKey = picks.map((p) => p.id).join(",");
+  const stale = data !== null && pickKey !== searchedPicks;
 
   // Debounced search-as-you-type.
   useEffect(() => {
@@ -112,120 +106,134 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
     return () => clearTimeout(t);
   }, [query]);
 
-  function addPick(m: SearchResult) {
-    setPicks((all) => {
-      const others = all.filter((x) => x.id !== m.id);
-      const count = others.filter((x) => x.sentiment === addAs).length;
-      if (count >= (addAs === "loved" ? 10 : 5)) return all;
-      return [...others, { ...m, sentiment: addAs }];
-    });
+  function addPick(m: Movie) {
+    setPicks((all) => (all.some((x) => x.id === m.id) || all.length >= MAX_PICKS ? all : [...all, m]));
     setQuery("");
     setSuggestions([]);
     setOpen(false);
   }
 
-  function toggle(id: number) {
-    setPicks((all) =>
-      all.map((p) => (p.id === id ? { ...p, sentiment: p.sentiment === "loved" ? "hated" : "loved" } : p)),
-    );
+  function removePick(id: number) {
+    setPicks((all) => all.filter((p) => p.id !== id));
+    inputRef.current?.focus();
   }
 
-  async function getRecommendations() {
-    setLoading(true);
+  function startOver() {
+    setPicks([]);
+    setModifier("");
+    setDisabled([]);
+    setData(null);
     setError(null);
-    try {
-      const res = await fetch("/api/recommend", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          loved: loved.map((p) => p.id),
-          hated: hated.map((p) => p.id),
-          weights,
-          modifier: features.ai ? modifier : undefined,
-          minImdb: features.imdb ? minImdb : undefined,
-          minTmdb,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Something went wrong");
-      setData(json);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
+    inputRef.current?.focus();
   }
 
-  const chip = (p: Pick) => (
-    <span
-      key={p.id}
-      className={`flex items-center gap-2 rounded-full border py-1 pl-1 pr-3 text-sm ${
-        p.sentiment === "loved" ? "border-zinc-700 bg-zinc-900" : "border-red-900/70 bg-red-950/30"
-      }`}
-    >
-      {p.poster ? (
-        <img src={p.poster} alt="" className="h-8 w-8 rounded-full object-cover" />
-      ) : (
-        <span className="h-8 w-8 rounded-full bg-zinc-800" />
-      )}
-      {p.title}
-      <button
-        title={p.sentiment === "loved" ? "Move to didn't like" : "Move to loved"}
-        aria-label={`Move ${p.title} to ${p.sentiment === "loved" ? "didn't like" : "loved"}`}
-        onClick={() => toggle(p.id)}
-        className="ml-1 text-zinc-500 hover:text-zinc-200"
-      >
-        ⇄
-      </button>
-      <button
-        aria-label={`Remove ${p.title}`}
-        onClick={() => setPicks((all) => all.filter((x) => x.id !== p.id))}
-        className="text-zinc-500 hover:text-zinc-200"
-      >
-        ✕
-      </button>
-    </span>
+  const run = useCallback(
+    async (disabledTraits: string[]) => {
+      const id = ++requestId.current;
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch("/api/recommend", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            movies: picks.map((p) => p.id),
+            disabledTraits,
+            modifier: features.ai ? modifier : undefined,
+            minImdb: features.imdb ? minImdb : undefined,
+            minTmdb,
+          }),
+        });
+        const json = await res.json();
+        if (id !== requestId.current) return;
+        if (!res.ok) throw new Error(json.error ?? "Something went wrong");
+        setData(json);
+        setSearchedPicks(picks.map((p) => p.id).join(","));
+      } catch (e) {
+        if (id === requestId.current) setError((e as Error).message);
+      } finally {
+        if (id === requestId.current) setLoading(false);
+      }
+    },
+    [picks, modifier, minImdb, minTmdb, features],
   );
+
+  function findMovies() {
+    // New picks mean new shared traits, so start with all of them switched on.
+    const next = pickKey === searchedPicks ? disabled : [];
+    setDisabled(next);
+    run(next);
+  }
+
+  function toggleTrait(id: string) {
+    const next = disabled.includes(id) ? disabled.filter((x) => x !== id) : [...disabled, id];
+    setDisabled(next);
+    run(next);
+  }
+
+  const slots = Math.max(SUGGESTED_PICKS, Math.min(MAX_PICKS, picks.length + 1));
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
-      <header className="mb-10">
+      <header className="mb-8">
         <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">
           watch<span className="text-amber-400">next</span>
         </h1>
         <p className="mt-2 max-w-xl text-zinc-400">
-          Add movies you love (and a few you didn&apos;t). We&apos;ll find what to watch next by matching genre, vibe,
-          directors, writers and cast.
+          Pick 3 movies you&apos;re in the mood for. We&apos;ll work out what they have in common and find more like
+          that.
         </p>
       </header>
 
-      <section className="grid gap-8 lg:grid-cols-[1fr_300px]">
-        <div>
-          {/* Search */}
-          <div className="mb-2 inline-flex rounded-lg border border-zinc-700 p-0.5 text-sm">
-            {(["loved", "hated"] as const).map((s) => (
-              <button
-                key={s}
-                onClick={() => setAddAs(s)}
-                className={`rounded-md px-3 py-1 ${
-                  addAs === s ? (s === "loved" ? "bg-amber-400 text-zinc-950" : "bg-red-400 text-zinc-950") : "text-zinc-400"
-                }`}
-              >
-                {s === "loved" ? "♥ Add movies I love" : "✕ Add movies I didn't like"}
-              </button>
-            ))}
-          </div>
-          <div className="relative">
+      {/* Picks */}
+      <section>
+        <div className="grid grid-cols-3 gap-3 sm:grid-cols-5">
+          {Array.from({ length: slots }, (_, i) => {
+            const p = picks[i];
+            if (!p) {
+              return (
+                <button
+                  key={`empty-${i}`}
+                  onClick={() => inputRef.current?.focus()}
+                  className="flex aspect-[2/3] items-center justify-center rounded-xl border-2 border-dashed border-zinc-800 text-sm text-zinc-600 hover:border-zinc-600 hover:text-zinc-400"
+                >
+                  {i < SUGGESTED_PICKS ? `Movie ${i + 1}` : "+ optional"}
+                </button>
+              );
+            }
+            return (
+              <div key={p.id} className="group relative aspect-[2/3] overflow-hidden rounded-xl bg-zinc-800">
+                {p.poster ? (
+                  <img src={p.poster.replace("/w92/", "/w342/")} alt="" className="h-full w-full object-cover" />
+                ) : (
+                  <div className="flex h-full items-center justify-center p-2 text-center text-sm">{p.title}</div>
+                )}
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-2 pt-8 text-xs">
+                  {p.title} {p.year && <span className="text-zinc-400">({p.year})</span>}
+                </div>
+                <button
+                  onClick={() => removePick(p.id)}
+                  aria-label={`Remove ${p.title}`}
+                  className="absolute right-1.5 top-1.5 rounded-full bg-black/70 px-2 py-0.5 text-xs text-zinc-200 hover:bg-black"
+                >
+                  ✕ swap
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {picks.length < MAX_PICKS && (
+          <div className="relative mt-4">
             <input
+              ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onFocus={() => suggestions.length && setOpen(true)}
               onBlur={() => setTimeout(() => setOpen(false), 150)}
               onKeyDown={(e) => e.key === "Enter" && suggestions[0] && addPick(suggestions[0])}
-              placeholder={addAs === "loved" ? "Search for a movie you love…" : "Search for a movie you didn't like…"}
-              className={`w-full rounded-xl border bg-zinc-900 px-4 py-3 text-lg outline-none placeholder:text-zinc-500 ${
-                addAs === "loved" ? "border-zinc-700 focus:border-amber-400" : "border-red-900 focus:border-red-400"
-              }`}
+              placeholder={picks.length === 0 ? "Search for a movie…" : "Add another movie…"}
+              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-lg outline-none placeholder:text-zinc-500 focus:border-amber-400"
             />
             {open && suggestions.length > 0 && (
               <ul className="absolute z-10 mt-2 max-h-96 w-full overflow-auto rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl">
@@ -250,125 +258,143 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
               </ul>
             )}
           </div>
-
-          {/* Picks */}
-          <h2 className="mt-5 text-xs font-semibold uppercase tracking-wider text-zinc-500">Loved</h2>
-          <div className="mt-2 flex min-h-[2.5rem] flex-wrap gap-2">
-            {loved.length === 0 && <p className="text-sm text-zinc-500">None yet. 3 to 5 works best.</p>}
-            {loved.map(chip)}
-          </div>
-          {hated.length > 0 && (
-            <>
-              <h2 className="mt-4 text-xs font-semibold uppercase tracking-wider text-red-400/80">Didn&apos;t like</h2>
-              <div className="mt-2 flex flex-wrap gap-2">{hated.map(chip)}</div>
-            </>
-          )}
-
-          {/* But… */}
-          {features.ai && (
-            <div className="mt-6">
-              <label className="block text-sm text-zinc-300" htmlFor="modifier">
-                Like these, but…
-              </label>
-              <input
-                id="modifier"
-                value={modifier}
-                maxLength={200}
-                onChange={(e) => setModifier(e.target.value)}
-                placeholder="e.g. funnier, set in space, under 2 hours"
-                className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2.5 outline-none placeholder:text-zinc-500 focus:border-amber-400"
-              />
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {MODIFIER_EXAMPLES.map((ex) => (
-                  <button
-                    key={ex}
-                    onClick={() => setModifier((m) => (m ? `${m}, ${ex}` : ex))}
-                    className="rounded-full border border-zinc-800 px-2.5 py-0.5 text-xs text-zinc-400 hover:border-zinc-600 hover:text-zinc-200"
-                  >
-                    + {ex}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <button
-            onClick={getRecommendations}
-            disabled={loved.length === 0 || loading}
-            className="mt-6 rounded-xl bg-amber-400 px-6 py-3 font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {loading ? (modifier && features.ai ? "Asking Claude…" : "Finding movies…") : "Recommend movies"}
-          </button>
-          {error && <p className="mt-4 rounded-lg bg-red-950/60 p-3 text-sm text-red-300">{error}</p>}
-        </div>
-
-        {/* Sidebar */}
-        <aside className="space-y-6">
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-            <h2 className="mb-4 text-sm font-semibold uppercase tracking-wider text-zinc-400">Minimum rating</h2>
-            <div className="grid grid-cols-2 gap-3 text-sm">
-              <label className="block">
-                <span className="text-zinc-300">IMDb</span>
-                <select
-                  value={minImdb}
-                  disabled={!features.imdb}
-                  onChange={(e) => setMinImdb(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 disabled:opacity-40"
-                >
-                  {IMDB_OPTIONS.map((v) => (
-                    <option key={v} value={v}>
-                      {v ? `${v}+` : "Any"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="block">
-                <span className="text-zinc-300">TMDB</span>
-                <select
-                  value={minTmdb}
-                  onChange={(e) => setMinTmdb(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5"
-                >
-                  {TMDB_OPTIONS.map((v) => (
-                    <option key={v} value={v}>
-                      {v ? `${v}+` : "Any"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            {!features.imdb && <p className="mt-2 text-xs text-zinc-500">IMDb filter needs an OMDb API key.</p>}
-          </div>
-
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-            <h2 className="mb-4 text-sm font-semibold uppercase tracking-wider text-zinc-400">What matters to you</h2>
-            {WEIGHT_LABELS.map(({ key, label, hint }) => (
-              <label key={key} className="mb-4 block">
-                <div className="flex justify-between text-sm">
-                  <span>{label}</span>
-                  <span className="text-zinc-500">{hint}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={2}
-                  step={0.1}
-                  value={weights[key]}
-                  onChange={(e) => setWeights((w) => ({ ...w, [key]: Number(e.target.value) }))}
-                  className="mt-1 w-full accent-amber-400"
-                />
-              </label>
-            ))}
-            <button onClick={() => setWeights(DEFAULT_WEIGHTS)} className="text-xs text-zinc-500 hover:text-zinc-300">
-              Reset
-            </button>
-          </div>
-        </aside>
+        )}
       </section>
+
+      {/* Refine */}
+      <section className="mt-6 grid gap-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 sm:grid-cols-[1fr_auto]">
+        {features.ai ? (
+          <div>
+            <label className="block text-sm text-zinc-300" htmlFor="modifier">
+              Like these, but… <span className="text-zinc-500">(optional)</span>
+            </label>
+            <input
+              id="modifier"
+              value={modifier}
+              maxLength={200}
+              onChange={(e) => setModifier(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && picks.length >= MIN_PICKS && findMovies()}
+              placeholder="e.g. shorter, more recent, not like Tenet"
+              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none placeholder:text-zinc-500 focus:border-amber-400"
+            />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {MODIFIER_EXAMPLES.map((ex) => (
+                <button
+                  key={ex}
+                  onClick={() => setModifier((m) => (m ? `${m}, ${ex}` : ex))}
+                  className="rounded-full border border-zinc-800 px-2.5 py-0.5 text-xs text-zinc-400 hover:border-zinc-600 hover:text-zinc-200"
+                >
+                  + {ex}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p className="self-center text-sm text-zinc-500">
+            “Like these, but…” is available when the site has an Anthropic API key.
+          </p>
+        )}
+        <div className="flex gap-3 text-sm">
+          <label className="block">
+            <span className="text-zinc-300">Min IMDb</span>
+            <select
+              value={minImdb}
+              disabled={!features.imdb}
+              title={features.imdb ? undefined : "Needs an OMDb API key on the server"}
+              onChange={(e) => setMinImdb(Number(e.target.value))}
+              className="mt-1 block w-24 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 disabled:opacity-40"
+            >
+              {IMDB_OPTIONS.map((v) => (
+                <option key={v} value={v}>
+                  {v ? `${v}+` : "Any"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block">
+            <span className="text-zinc-300">Min TMDB</span>
+            <select
+              value={minTmdb}
+              onChange={(e) => setMinTmdb(Number(e.target.value))}
+              className="mt-1 block w-24 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2"
+            >
+              {TMDB_OPTIONS.map((v) => (
+                <option key={v} value={v}>
+                  {v ? `${v}+` : "Any"}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <div className="mt-6 flex items-center gap-4">
+        <button
+          onClick={findMovies}
+          disabled={picks.length < MIN_PICKS || loading}
+          className="rounded-xl bg-amber-400 px-6 py-3 font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {loading ? (modifier && features.ai ? "Asking Claude…" : "Finding movies…") : "Find movies"}
+        </button>
+        {picks.length > 0 && (
+          <button onClick={startOver} className="text-sm text-zinc-500 hover:text-zinc-200">
+            Start over
+          </button>
+        )}
+        {picks.length > 0 && picks.length < MIN_PICKS && (
+          <span className="text-sm text-zinc-500">Add at least one more movie.</span>
+        )}
+        {stale && !loading && <span className="text-sm text-amber-300/80">Your picks changed. Search again.</span>}
+      </div>
+      {error && <p className="mt-4 rounded-lg bg-red-950/60 p-3 text-sm text-red-300">{error}</p>}
+
+      {/* What they share */}
+      {data && data.traits.length > 0 && (
+        <section className="mt-10 rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+          <h2 className="text-lg font-semibold">What they have in common</h2>
+          <p className="mt-1 text-sm text-zinc-500">Tap anything you don&apos;t care about to drop it from the search.</p>
+          <div className="mt-4 space-y-3">
+            {CATEGORY_ORDER.map((cat) => {
+              const ts = data.traits.filter((t) => t.category === cat);
+              if (!ts.length) return null;
+              return (
+                <div key={cat} className="flex flex-wrap items-baseline gap-2">
+                  <span className="w-28 flex-none text-xs uppercase tracking-wider text-zinc-500">
+                    {CATEGORY_LABEL[cat]}
+                  </span>
+                  {ts.map((t) => {
+                    const off = disabled.includes(t.id);
+                    return (
+                      <button
+                        key={t.id}
+                        onClick={() => toggleTrait(t.id)}
+                        disabled={loading}
+                        title={`${t.movies.join(", ")}${off ? " (ignored)" : ""}`}
+                        className={`rounded-full border px-3 py-1 text-sm transition ${
+                          off
+                            ? "border-zinc-800 text-zinc-600 line-through"
+                            : "border-amber-400/50 bg-amber-400/10 text-amber-100 hover:bg-amber-400/20"
+                        }`}
+                      >
+                        {t.label}
+                        {t.count < t.total && (
+                          <span className="ml-1 text-xs text-zinc-500">
+                            {t.count}/{t.total}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Results */}
       {data && (
-        <section className="mt-12">
+        <section className={`mt-10 transition-opacity ${loading ? "opacity-50" : ""}`}>
           <h2 className="text-2xl font-semibold">Watch next</h2>
           {data.steering && data.steering.themes.length > 0 && (
             <p className="mt-1 text-sm text-zinc-400">Steered toward: {data.steering.themes.join(", ")}</p>
@@ -379,7 +405,9 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
             </p>
           ))}
           {data.results.length === 0 ? (
-            <p className="mt-6 text-zinc-400">No matches found. Try loosening the filters or adding a different movie.</p>
+            <p className="mt-6 text-zinc-400">
+              No matches found. Try switching off a trait, loosening the filters, or swapping a movie.
+            </p>
           ) : (
             <div className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
               {data.results.map((r) => (
@@ -403,16 +431,20 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
                       {r.imdbRating !== null && <span>IMDb {r.imdbRating}</span>}
                       {r.tmdbRating !== null && <span>TMDB {r.tmdbRating}</span>}
                     </div>
+                    {r.matched.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {r.matched.slice(0, 5).map((m) => (
+                          <span key={m} className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+                            {m}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <ul className="mt-2 space-y-1 text-xs text-zinc-300">
                       {r.aiReason && <li className="text-amber-200">✦ {r.aiReason}</li>}
-                      {r.reasons.slice(0, r.aiReason ? 2 : 3).map((reason) => (
+                      {r.reasons.slice(0, 2).map((reason) => (
                         <li key={reason} className="line-clamp-2">
                           • {reason}
-                        </li>
-                      ))}
-                      {r.warnings.slice(0, 1).map((w) => (
-                        <li key={w} className="line-clamp-2 text-red-300/80">
-                          ⚠ {w}
                         </li>
                       ))}
                     </ul>

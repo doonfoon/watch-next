@@ -41,6 +41,7 @@ export interface MovieSummary {
   vote_count?: number;
   popularity?: number;
   genre_ids?: number[];
+  original_language?: string;
   adult?: boolean;
 }
 

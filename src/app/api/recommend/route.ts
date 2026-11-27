@@ -1,33 +1,16 @@
 import { NextResponse } from "next/server";
-import { DEFAULT_WEIGHTS, recommend, type Weights } from "@/lib/recommend";
+import { recommend } from "@/lib/recommend";
 import { TmdbConfigError } from "@/lib/tmdb";
 
 // Steering makes two Claude calls on top of the TMDB lookups.
 export const maxDuration = 60;
 
-const MAX_LOVED = 10;
-const MAX_HATED = 5;
+const MIN_MOVIES = 2;
+const MAX_MOVIES = 5;
 const MAX_MODIFIER = 200;
-
-function ids(input: unknown, max: number): number[] {
-  return Array.isArray(input)
-    ? [...new Set(input.filter((x): x is number => Number.isInteger(x) && x > 0))].slice(0, max)
-    : [];
-}
 
 function rating(input: unknown, max: number): number | undefined {
   return typeof input === "number" && Number.isFinite(input) && input > 0 ? Math.min(max, input) : undefined;
-}
-
-function clampWeights(input: unknown): Weights {
-  const w = { ...DEFAULT_WEIGHTS };
-  if (input && typeof input === "object") {
-    for (const key of Object.keys(w) as (keyof Weights)[]) {
-      const v = (input as Record<string, unknown>)[key];
-      if (typeof v === "number" && Number.isFinite(v)) w[key] = Math.max(0, Math.min(3, v));
-    }
-  }
-  return w;
 }
 
 export async function POST(req: Request) {
@@ -38,18 +21,20 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  // `ids` is accepted as an alias for `loved` (v1 API).
-  const loved = ids(body.loved ?? body.ids, MAX_LOVED);
-  const hated = ids(body.hated, MAX_HATED).filter((id) => !loved.includes(id));
-  if (loved.length === 0) {
-    return NextResponse.json({ error: "Add at least one movie you love" }, { status: 400 });
+  const movies = Array.isArray(body.movies)
+    ? [...new Set(body.movies.filter((x): x is number => Number.isInteger(x) && x > 0))].slice(0, MAX_MOVIES)
+    : [];
+  if (movies.length < MIN_MOVIES) {
+    return NextResponse.json({ error: `Pick at least ${MIN_MOVIES} movies` }, { status: 400 });
   }
+  const disabledTraits = Array.isArray(body.disabledTraits)
+    ? body.disabledTraits.filter((x): x is string => typeof x === "string").slice(0, 50)
+    : [];
 
   try {
     const response = await recommend({
-      loved,
-      hated,
-      weights: clampWeights(body.weights),
+      movies,
+      disabledTraits,
       modifier: typeof body.modifier === "string" ? body.modifier.slice(0, MAX_MODIFIER) : undefined,
       minImdb: rating(body.minImdb, 10),
       minTmdb: rating(body.minTmdb, 10),

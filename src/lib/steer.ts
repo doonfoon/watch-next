@@ -65,13 +65,13 @@ async function parse<T extends z.ZodType>(schema: T, system: string, prompt: str
   return response.parsed_output ?? null;
 }
 
-export async function interpretModifier(lovedTitles: string[], modifier: string): Promise<Steering | null> {
+export async function interpretModifier(seedTitles: string[], modifier: string): Promise<Steering | null> {
   const out = await parse(
     SteeringSchema,
     "You translate a movie-night request into search hints for a recommender built on TMDB data. " +
       `Only use genres from this list: ${GENRE_NAMES.join(", ")}. ` +
       "Leave fields empty or null when the request doesn't mention them. Don't invent constraints.",
-    `The user loves: ${lovedTitles.join("; ")}.\nThey want something like those, but: "${modifier}"`,
+    `The user is in the mood for movies like: ${seedTitles.join("; ")}.\nThey want something like those, but: "${modifier}"`,
   );
   if (!out) return null;
   return {
@@ -88,7 +88,7 @@ const RerankSchema = z.object({
   ratings: z.array(
     z.object({
       id: z.number(),
-      fit: z.number().describe("0-10: how well this movie matches BOTH the loved movies and the 'but…' request"),
+      fit: z.number().describe("0-10: how well this movie matches BOTH what the picked movies share and the 'but…' request"),
       reason: z.string().describe("Max 15 words, addressed to the user, about why it fits the request"),
     }),
   ),
@@ -104,8 +104,7 @@ export interface RerankCandidate {
 }
 
 export async function rerank(
-  lovedTitles: string[],
-  hatedTitles: string[],
+  seedTitles: string[],
   modifier: string,
   candidates: RerankCandidate[],
 ): Promise<Map<number, { fit: number; reason: string }>> {
@@ -121,9 +120,8 @@ export async function rerank(
     "You are a film expert rating how well candidate movies fit a viewer's request. " +
       "Judge tone, pacing and themes from the synopsis and themes, not just genre labels. " +
       "Rate every candidate exactly once, using its id.",
-    `Loved: ${lovedTitles.join("; ")}\n` +
-      (hatedTitles.length ? `Disliked: ${hatedTitles.join("; ")}\n` : "") +
-      `Request: something like the loved movies, but "${modifier}"\n\nCandidates:\n${list}`,
+    `Picked movies: ${seedTitles.join("; ")}\n` +
+      `Request: something like what these have in common, but "${modifier}"\n\nCandidates:\n${list}`,
   );
   const map = new Map<number, { fit: number; reason: string }>();
   for (const r of out?.ratings ?? []) {

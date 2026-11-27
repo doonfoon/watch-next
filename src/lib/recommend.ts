@@ -10,28 +10,28 @@ import {
   type MovieSummary,
 } from "./tmdb";
 
-/** How much each signal matters. Values are relative (0–2 in the UI). */
-export interface Weights {
-  genre: number;
-  vibe: number; // TMDB keywords: themes, moods, settings
-  director: number;
-  writer: number;
-  cast: number;
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+export type TraitCategory = "genre" | "keyword" | "director" | "writer" | "cast" | "era" | "language";
+
+/** Something the picked movies have in common, e.g. "heist" or "1990s". */
+export interface Trait {
+  id: string; // e.g. "keyword:9715", "era:1990", "language:ko"
+  category: TraitCategory;
+  label: string;
+  count: number; // how many picks share it
+  total: number; // how many picks there are
+  movies: string[]; // which picks share it
 }
 
-export const DEFAULT_WEIGHTS: Weights = {
-  genre: 1,
-  vibe: 1.5,
-  director: 1,
-  writer: 0.8,
-  cast: 0.5,
-};
-
 export interface RecommendRequest {
-  loved: number[];
-  hated: number[];
-  weights: Weights;
-  /** Free text for "like these, but…", e.g. "funnier and under 2 hours". */
+  /** The 2–5 movies the user is in the mood for. */
+  movies: number[];
+  /** Trait ids the user switched off. */
+  disabledTraits?: string[];
+  /** Free text for "like these, but…", e.g. "shorter, not like Tenet". */
   modifier?: string;
   minImdb?: number;
   minTmdb?: number;
@@ -48,45 +48,70 @@ export interface Recommendation {
   imdbUrl: string | null;
   letterboxdUrl: string;
   score: number; // 0–100
+  matched: string[]; // labels of shared traits this movie has
   reasons: string[];
   aiReason: string | null;
-  warnings: string[];
 }
 
 export interface RecommendResponse {
+  traits: Trait[];
   results: Recommendation[];
   notes: string[];
   steering: { themes: string[] } | null;
 }
 
-type Category = "genre" | "keyword" | "director" | "writer" | "cast";
+// ---------------------------------------------------------------------------
+// Tuning
+// ---------------------------------------------------------------------------
 
-/** A feature seen in a set of movies, with the titles it came from. */
-interface Feature {
-  name: string;
-  seeds: string[];
-}
-
-type Profile = Record<Category, Map<number, Feature>>;
-
-const CATEGORIES: Category[] = ["genre", "keyword", "director", "writer", "cast"];
+/** Relative importance of each kind of shared trait. */
+const CATEGORY_WEIGHT: Record<TraitCategory, number> = {
+  genre: 1,
+  keyword: 1.6, // the "vibe": themes, moods, settings
+  director: 1.3,
+  writer: 1,
+  cast: 0.7,
+  era: 0.8,
+  language: 1,
+};
+const MAX_KEYWORD_TRAITS = 8;
 const WRITING_JOBS = new Set(["Screenplay", "Writer", "Story", "Novel", "Author", "Characters"]);
 const TOP_CAST = 6;
 const RESULT_LIMIT = 24;
 const RERANK_LIMIT = 30;
 const MIN_TMDB_VOTES = 50;
+/** Minimum common-thread score (0–1) for a result when the picks share something. */
+const MIN_THREAD = 0.15;
 
 // ---------------------------------------------------------------------------
-// Feature extraction & profiles
+// Feature extraction
 // ---------------------------------------------------------------------------
+
+type Entity = { id: number | string; name: string };
+type Features = Record<TraitCategory, Entity[]>;
 
 function year(date?: string): string | null {
   return date ? date.slice(0, 4) : null;
 }
 
-function featuresOf(m: MovieDetails): Record<Category, { id: number; name: string }[]> {
+function decadeOf(date?: string): number | null {
+  const y = Number(year(date));
+  return y ? Math.floor(y / 10) * 10 : null;
+}
+
+const languageNames = new Intl.DisplayNames(["en"], { type: "language" });
+function languageName(code: string): string {
+  try {
+    return languageNames.of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+function featuresOf(m: MovieDetails): Features {
   const crew = m.credits?.crew ?? [];
   const seenWriters = new Set<number>();
+  const decade = decadeOf(m.release_date);
   return {
     genre: m.genres ?? [],
     keyword: m.keywords?.keywords ?? [],
@@ -97,48 +122,102 @@ function featuresOf(m: MovieDetails): Record<Category, { id: number; name: strin
       return true;
     }),
     cast: [...(m.credits?.cast ?? [])].sort((a, b) => a.order - b.order).slice(0, TOP_CAST),
+    era: decade ? [{ id: decade, name: `${decade}s` }] : [],
+    language: m.original_language ? [{ id: m.original_language, name: languageName(m.original_language) }] : [],
   };
 }
 
-function emptyProfile(): Profile {
-  return { genre: new Map(), keyword: new Map(), director: new Map(), writer: new Map(), cast: new Map() };
-}
+// ---------------------------------------------------------------------------
+// Shared traits
+// ---------------------------------------------------------------------------
 
-function buildProfile(movies: MovieDetails[]): Profile {
-  const profile = emptyProfile();
-  for (const movie of movies) {
-    const f = featuresOf(movie);
-    for (const cat of CATEGORIES) {
-      for (const { id, name } of f[cat]) {
-        const entry = profile[cat].get(id) ?? { name, seeds: [] };
-        if (!entry.seeds.includes(movie.title)) entry.seeds.push(movie.title);
-        profile[cat].set(id, entry);
+function findSharedTraits(seeds: MovieDetails[]): Trait[] {
+  const n = seeds.length;
+  const tally = new Map<string, Trait>();
+
+  for (const seed of seeds) {
+    const f = featuresOf(seed);
+    for (const category of Object.keys(f) as TraitCategory[]) {
+      for (const e of f[category]) {
+        const id = `${category}:${e.id}`;
+        const t = tally.get(id) ?? { id, category, label: e.name, count: 0, total: n, movies: [] };
+        if (!t.movies.includes(seed.title)) {
+          t.movies.push(seed.title);
+          t.count++;
+        }
+        tally.set(id, t);
       }
     }
   }
-  return profile;
+
+  const shared = [...tally.values()].filter((t) => t.count >= 2 /* at least two of the picks */);
+  // English is the default, so "shared English language" says nothing.
+  const useful = shared.filter((t) => !(t.category === "language" && t.id === "language:en"));
+  const keywords = useful
+    .filter((t) => t.category === "keyword")
+    .sort((a, b) => b.count - a.count)
+    .slice(0, MAX_KEYWORD_TRAITS);
+  const order: TraitCategory[] = ["genre", "keyword", "director", "writer", "cast", "era", "language"];
+  return [...useful.filter((t) => t.category !== "keyword"), ...keywords].sort(
+    (a, b) => order.indexOf(a.category) - order.indexOf(b.category) || b.count - a.count,
+  );
 }
 
-/** Features of the disliked movies that the loved movies don't share: what actually sets them apart. */
-function distinctProfile(hated: Profile, loved: Profile): Profile {
-  const out = emptyProfile();
-  for (const cat of CATEGORIES) {
-    for (const [id, f] of hated[cat]) if (!loved[cat].has(id)) out[cat].set(id, f);
+/** How well a movie matches one trait (0–1). */
+function matchTrait(t: Trait, f: Features, releaseDate?: string): number {
+  if (t.category === "era") {
+    const decade = Number(t.id.split(":")[1]);
+    const y = Number(year(releaseDate));
+    if (!y) return 0;
+    if (y >= decade && y < decade + 10) return 1;
+    return Math.abs(y - (y < decade ? decade : decade + 9)) <= 3 ? 0.5 : 0;
   }
-  return out;
+  const key = t.id.slice(t.category.length + 1);
+  return f[t.category].some((e) => String(e.id) === key) ? 1 : 0;
 }
 
-/** Fraction of profile movies sharing a feature (0–1). */
-function share(profile: Profile, cat: Category, id: number, n: number): number {
-  return n ? (profile[cat].get(id)?.seeds.length ?? 0) / n : 0;
+/**
+ * The "common thread" score: how much of what the picks share this movie also has.
+ * Each category contributes its weight once, split across its traits by how many picks share them.
+ */
+function threadScore(traits: Trait[], f: Features, releaseDate?: string): { score: number; matched: Trait[] } {
+  const byCategory = new Map<TraitCategory, Trait[]>();
+  for (const t of traits) byCategory.set(t.category, [...(byCategory.get(t.category) ?? []), t]);
+
+  let total = 0;
+  let weight = 0;
+  const matched: Trait[] = [];
+  for (const [category, ts] of byCategory) {
+    let hit = 0;
+    let max = 0;
+    for (const t of ts) {
+      const m = matchTrait(t, f, releaseDate);
+      if (m === 1) matched.push(t); // near-misses (e.g. 2001 for "1990s") count a little but aren't labelled
+      hit += m * t.count;
+      max += t.count;
+    }
+    // Nobody hits all 8 shared keywords; a few strong ones should count fully.
+    const ratio = category === "keyword" ? Math.min(1, (hit / max) * 2.5) : hit / max;
+    total += CATEGORY_WEIGHT[category] * ratio;
+    weight += CATEGORY_WEIGHT[category];
+  }
+  return { score: weight ? total / weight : 0, matched };
 }
 
-function topIds(map: Map<number, Feature>, k: number, minSeeds = 1): number[] {
-  return [...map.entries()]
-    .filter(([, f]) => f.seeds.length >= minSeeds)
-    .sort((a, b) => b[1].seeds.length - a[1].seeds.length)
-    .slice(0, k)
-    .map(([id]) => id);
+/** How much a movie resembles one specific pick (0–1), ignoring the shared traits. */
+function seedSimilarity(cand: Features, seed: Features): number {
+  const ids = (es: Entity[]) => new Set(es.map((e) => String(e.id)));
+  const overlap = (a: Entity[], b: Entity[]) => {
+    const bs = ids(b);
+    return a.filter((e) => bs.has(String(e.id))).length;
+  };
+  const genre = cand.genre.length ? overlap(cand.genre, seed.genre) / cand.genre.length : 0;
+  const kw = Math.min(1, overlap(cand.keyword, seed.keyword) / 3);
+  const people =
+    overlap(cand.director, seed.director) + overlap(cand.writer, seed.writer) + overlap(cand.cast, seed.cast) > 0
+      ? 1
+      : 0;
+  return 0.3 * genre + 0.5 * kw + 0.2 * people;
 }
 
 // ---------------------------------------------------------------------------
@@ -164,118 +243,7 @@ function list(names: string[], max = 3): string {
 }
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
-
-// ---------------------------------------------------------------------------
-// Scoring
-// ---------------------------------------------------------------------------
-
-interface Scored {
-  details: MovieDetails;
-  taste: number; // 0–100 after dislike penalty
-  reasons: string[];
-  warnings: string[];
-}
-
-function scoreCandidate(
-  d: MovieDetails,
-  ctx: {
-    loved: Profile;
-    nLoved: number;
-    hatedDistinct: Profile;
-    nHated: number;
-    recHits: Set<string>;
-    hatedRecHits: Set<string>;
-    weights: Weights;
-    steering: Steering | null;
-  },
-): Scored {
-  const { loved, nLoved: n, hatedDistinct, nHated, weights, steering } = ctx;
-  const f = featuresOf(d);
-  const reasons: string[] = [];
-
-  // --- Positive signals (each 0–1) ---------------------------------------
-  const genre = f.genre.length ? f.genre.reduce((a, g) => a + share(loved, "genre", g.id, n), 0) / f.genre.length : 0;
-
-  const sharedKw = f.keyword
-    .filter((k) => loved.keyword.has(k.id))
-    .sort((a, b) => share(loved, "keyword", b.id, n) - share(loved, "keyword", a.id, n));
-  const vibe = Math.min(1, sharedKw.reduce((a, k) => a + share(loved, "keyword", k.id, n), 0) / 2);
-  if (sharedKw.length) reasons.push(`Same vibe: ${list(sharedKw.map((k) => k.name), 4)}`);
-
-  const person = (cat: "director" | "writer" | "cast", label: string) => {
-    const matched = f[cat].filter((p) => loved[cat].has(p.id));
-    for (const p of matched.slice(0, 2)) reasons.push(`${label} ${p.name} (${list(loved[cat].get(p.id)!.seeds, 2)})`);
-    const sum = matched.reduce((a, p) => a + share(loved, cat, p.id, n), 0);
-    return { matched: matched.length, score: matched.length ? Math.min(1, 0.6 + sum) : 0 };
-  };
-  const director = person("director", "Directed by").score;
-  const writer = person("writer", "Written by").score;
-  const castMatch = person("cast", "Stars");
-  const cast = castMatch.matched ? Math.min(1, castMatch.score * 0.6 + 0.15 * castMatch.matched) : 0;
-
-  // Buzz: TMDB's "people who liked X also liked" + rating confidence.
-  const votes = d.vote_count ?? 0;
-  const quality = clamp01(((d.vote_average ?? 0) - 5) / 3.5) * Math.min(1, Math.log10(votes + 1) / 3.5);
-  const buzz = 0.6 * (ctx.recHits.size / n) + 0.4 * quality;
-  if (ctx.recHits.size) reasons.push(`Fans of ${list([...ctx.recHits], 2)} also liked this`);
-
-  // Steering: share of the requested genres this movie has.
-  let steer = 0;
-  let steerWeight = 0;
-  if (steering?.boostGenreIds.length) {
-    const ids = new Set(f.genre.map((g) => g.id));
-    steer = steering.boostGenreIds.filter((id) => ids.has(id)).length / steering.boostGenreIds.length;
-    steerWeight = 1.5;
-  }
-
-  if (genre > 0 && reasons.length < 2) {
-    const liked = f.genre.filter((g) => loved.genre.has(g.id)).map((g) => g.name);
-    if (liked.length) reasons.push(`Genres you like: ${list(liked)}`);
-  }
-
-  const totalW = weights.genre + weights.vibe + weights.director + weights.writer + weights.cast + 1 + steerWeight;
-  const positive =
-    (weights.genre * genre +
-      weights.vibe * vibe +
-      weights.director * director +
-      weights.writer * writer +
-      weights.cast * cast +
-      buzz +
-      steerWeight * steer) /
-    totalW;
-
-  // --- Dislike penalty (0–1) --------------------------------------------
-  const warnings: string[] = [];
-  let penalty = 0;
-  if (nHated) {
-    const hGenre = f.genre.length
-      ? f.genre.reduce((a, g) => a + share(hatedDistinct, "genre", g.id, nHated), 0) / f.genre.length
-      : 0;
-    const hKw = f.keyword.filter((k) => hatedDistinct.keyword.has(k.id));
-    const hVibe = Math.min(1, hKw.reduce((a, k) => a + share(hatedDistinct, "keyword", k.id, nHated), 0) / 2);
-    const hPeople = (["director", "writer", "cast"] as const).flatMap((cat) =>
-      f[cat].filter((p) => hatedDistinct[cat].has(p.id)).map((p) => ({ cat, p })),
-    );
-    const hPeopleScore = Math.min(1, hPeople.reduce((a, { cat }) => a + (cat === "cast" ? 0.4 : 1), 0));
-    const hRec = ctx.hatedRecHits.size / nHated;
-
-    penalty = clamp01(0.25 * hGenre + 0.35 * hVibe + 0.3 * hPeopleScore + 0.4 * hRec);
-
-    if (penalty >= 0.15) {
-      if (hKw.length) {
-        const from = hatedDistinct.keyword.get(hKw[0].id)!.seeds;
-        warnings.push(`Shares ${list(hKw.map((k) => k.name), 3)} with ${list(from, 2)}`);
-      }
-      for (const { cat, p } of hPeople.slice(0, 1)) {
-        const role = cat === "director" ? "Directed by" : cat === "writer" ? "Written by" : "Stars";
-        warnings.push(`${role} ${p.name}, like ${list(hatedDistinct[cat].get(p.id)!.seeds, 2)}`);
-      }
-      if (hRec) warnings.push(`Often recommended to fans of ${list([...ctx.hatedRecHits], 2)}`);
-    }
-  }
-
-  return { details: d, taste: positive * (1 - 0.7 * penalty) * 100, reasons, warnings };
-}
+const traitKey = (t: Trait) => Number(t.id.split(":")[1]);
 
 // ---------------------------------------------------------------------------
 // Pipeline
@@ -287,49 +255,59 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   const useAi = Boolean(modifier) && aiEnabled();
   if (modifier && !useAi) notes.push("“But…” requests need ANTHROPIC_API_KEY on the server, so it was ignored.");
 
-  const [loved, hated] = await Promise.all([
-    Promise.all(req.loved.map((id) => getMovieDetails(id, ["recommendations", "similar"]))),
-    Promise.all(req.hated.map((id) => getMovieDetails(id, ["recommendations"]))),
-  ]);
-  const lovedTitles = loved.map((m) => m.title);
-  const hatedTitles = hated.map((m) => m.title);
+  const seeds = await Promise.all(req.movies.map((id) => getMovieDetails(id, ["recommendations", "similar"])));
+  const n = seeds.length;
+  const seedTitles = seeds.map((m) => m.title);
+  const seedFeatures = seeds.map(featuresOf);
 
   // Start interpreting the "but…" text while we gather candidates.
   const steeringPromise: Promise<Steering | null> = useAi
-    ? interpretModifier(lovedTitles, modifier).catch((err) => {
+    ? interpretModifier(seedTitles, modifier).catch((err) => {
         console.error("interpretModifier failed", err);
         return null;
       })
     : Promise.resolve(null);
 
-  const n = loved.length;
-  const lovedProfile = buildProfile(loved);
-  const hatedDistinct = distinctProfile(buildProfile(hated), lovedProfile);
-  const exclude = new Set([...req.loved, ...req.hated]);
+  // ---- 1. What do the picks have in common? ------------------------------
+  const traits = findSharedTraits(seeds);
+  const disabled = new Set(req.disabledTraits ?? []);
+  const active = traits.filter((t) => !disabled.has(t.id));
+  if (traits.length === 0) {
+    notes.push("These movies don’t have much in common, so results match any of them.");
+  }
+  const activeOf = (c: TraitCategory) => active.filter((t) => t.category === c);
 
-  // ---- 1. Gather candidates ---------------------------------------------
-  type Candidate = { summary: MovieSummary; recHits: Set<string>; hatedRecHits: Set<string>; sourceHits: number };
+  // ---- 2. Gather candidates ---------------------------------------------
+  type Candidate = { summary: MovieSummary; recHits: Set<string>; sourceHits: number };
+  const exclude = new Set(req.movies);
   const candidates = new Map<number, Candidate>();
-  const add = (m: MovieSummary, src: { recFrom?: string } = {}) => {
+  const add = (m: MovieSummary, recFrom?: string) => {
     if (exclude.has(m.id) || m.adult) return;
-    const c = candidates.get(m.id) ?? { summary: m, recHits: new Set(), hatedRecHits: new Set(), sourceHits: 0 };
-    if (src.recFrom) c.recHits.add(src.recFrom);
+    const c = candidates.get(m.id) ?? { summary: m, recHits: new Set(), sourceHits: 0 };
+    if (recFrom) c.recHits.add(recFrom);
     c.sourceHits++;
     candidates.set(m.id, c);
   };
 
-  for (const s of loved) {
-    for (const m of s.recommendations?.results ?? []) add(m, { recFrom: s.title });
+  for (const s of seeds) {
+    for (const m of s.recommendations?.results ?? []) add(m, s.title);
     for (const m of s.similar?.results ?? []) add(m);
   }
 
-  const minShared = n >= 3 ? 2 : 1;
-  const topKeywords = topIds(lovedProfile.keyword, 6, minShared);
-  const topGenres = topIds(lovedProfile.genre, 2, minShared);
+  const era = activeOf("era")[0];
+  const eraLimits = era ? { minYear: traitKey(era) - 3, maxYear: traitKey(era) + 12 } : {};
+  const sharedGenres = activeOf("genre").map(traitKey);
+  const sharedKeywords = activeOf("keyword").map(traitKey);
+  const safe = (p: Promise<MovieSummary[]>) => p.catch(() => [] as MovieSummary[]);
   const extra = await Promise.all([
-    ...topIds(lovedProfile.director, 4).map((id) => getPersonMovies(id, "Director").catch(() => [])),
-    ...topIds(lovedProfile.writer, 3, minShared).map((id) => getPersonMovies(id, "Writing").catch(() => [])),
-    topKeywords.length ? discover({ keywordIds: topKeywords, genreIds: topGenres }).catch(() => []) : [],
+    ...activeOf("director").map((t) => safe(getPersonMovies(traitKey(t), "Director"))),
+    ...activeOf("writer").map((t) => safe(getPersonMovies(traitKey(t), "Writing"))),
+    sharedKeywords.length
+      ? safe(discover({ keywordIds: sharedKeywords, genreIds: sharedGenres, ...eraLimits }))
+      : Promise.resolve([]),
+    sharedGenres.length && era
+      ? safe(discover({ genreIds: sharedGenres, ...eraLimits }))
+      : Promise.resolve([]),
   ]);
   for (const group of extra) for (const m of group) add(m);
 
@@ -345,56 +323,50 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       maxYear: steering.maxYear ?? undefined,
       maxRuntime: steering.maxRuntime ?? undefined,
     };
-    const safe = (p: Promise<MovieSummary[]>) => p.catch(() => [] as MovieSummary[]);
+    const genreIds = steering.boostGenreIds.length ? steering.boostGenreIds : sharedGenres;
     const steered = await Promise.all([
       themeKeywords.length
-        ? safe(discover({ ...limits, keywordIds: themeKeywords.map((k) => k.id), genreIds: steering.boostGenreIds }))
-        : [],
-      safe(
-        discover({
-          ...limits,
-          keywordIds: topKeywords,
-          genreIds: steering.boostGenreIds.length ? steering.boostGenreIds : topGenres,
-        }),
-      ),
+        ? safe(discover({ ...limits, keywordIds: themeKeywords.map((k) => k.id), genreIds }))
+        : Promise.resolve([]),
+      sharedKeywords.length ? safe(discover({ ...limits, keywordIds: sharedKeywords, genreIds })) : Promise.resolve([]),
     ]);
     for (const group of steered) for (const m of group) add(m);
   }
 
-  // TMDB "recommended for" signals from disliked movies.
-  for (const h of hated) {
-    for (const m of h.recommendations?.results ?? []) candidates.get(m.id)?.hatedRecHits.add(h.title);
-  }
-
-  // ---- 2. Hard filters + cheap pre-rank ---------------------------------
+  // ---- 3. Hard filters + cheap pre-rank ---------------------------------
   const inYearRange = (date?: string) => {
     const y = Number(year(date));
     return (!steering?.minYear || y >= steering.minYear) && (!steering?.maxYear || y <= steering.maxYear);
   };
   const avoid = new Set(steering?.avoidGenreIds ?? []);
   const boost = new Set(steering?.boostGenreIds ?? []);
+  const sharedGenreSet = new Set(sharedGenres);
   const detailLimit = steering || req.minImdb || req.minTmdb ? 60 : 45;
 
   const pre = [...candidates.values()]
     .filter((c) => (c.summary.vote_count ?? 0) >= 30 && c.summary.release_date)
     .filter((c) => !(c.summary.genre_ids ?? []).some((g) => avoid.has(g)) && inYearRange(c.summary.release_date))
-    .filter((c) => !req.minTmdb || (c.summary.vote_average ?? 0) >= req.minTmdb - 0.3) // final check uses details
+    .filter((c) => !req.minTmdb || (c.summary.vote_average ?? 0) >= req.minTmdb - 0.3)
     .map((c) => {
       const g = c.summary.genre_ids ?? [];
-      const genreOverlap = g.reduce((a, id) => a + share(lovedProfile, "genre", id, n), 0) / Math.max(1, g.length);
+      const genreHit = sharedGenreSet.size ? g.filter((id) => sharedGenreSet.has(id)).length / sharedGenreSet.size : 0;
       const steerHit = boost.size ? g.filter((id) => boost.has(id)).length / boost.size : 0;
       const votes = Math.log10((c.summary.vote_count ?? 0) + 1) / 4;
-      return {
-        c,
-        pre: c.recHits.size * 2 + c.sourceHits * 0.5 + genreOverlap * 2 + steerHit * 3 + votes - c.hatedRecHits.size,
-      };
+      // Being recommended from several picks is the strongest "fits the group" signal.
+      return { c, pre: c.recHits.size * 2.5 + c.sourceHits * 0.5 + genreHit * 2 + steerHit * 3 + votes };
     })
     .sort((a, b) => b.pre - a.pre)
     .slice(0, detailLimit);
 
   const details = await mapLimit(pre, 8, ({ c }) => getMovieDetails(c.summary.id).catch(() => null));
 
-  // ---- 3. Score against the taste profile -------------------------------
+  // ---- 4. Score ----------------------------------------------------------
+  interface Scored {
+    details: MovieDetails;
+    score: number;
+    matched: Trait[];
+    reasons: string[];
+  }
   let filteredByRating = 0;
   let scored: Scored[] = [];
   details.forEach((d, i) => {
@@ -404,32 +376,65 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       filteredByRating++;
       return;
     }
-    scored.push(
-      scoreCandidate(d, {
-        loved: lovedProfile,
-        nLoved: n,
-        hatedDistinct,
-        nHated: hated.length,
-        recHits: pre[i].c.recHits,
-        hatedRecHits: pre[i].c.hatedRecHits,
-        weights: req.weights,
-        steering,
-      }),
-    );
-  });
-  scored.sort((a, b) => b.taste - a.taste);
 
-  // ---- 4. "But…" rerank with Claude -------------------------------------
+    const f = featuresOf(d);
+    const recHits = pre[i].c.recHits;
+    const thread = threadScore(active, f, d.release_date);
+    // Must share some of the common thread, not just be recommended from one pick.
+    if (active.length && thread.score < MIN_THREAD) return;
+
+    // Breadth: resembles all the picks, not just one of them.
+    const sims = seedFeatures.map((sf) => seedSimilarity(f, sf));
+    const breadth = sims.reduce((a, s) => a + Math.min(1, s / 0.4), 0) / n;
+
+    const votes = d.vote_count ?? 0;
+    const quality = clamp01(((d.vote_average ?? 0) - 5) / 3.5) * Math.min(1, Math.log10(votes + 1) / 3.5);
+    const buzz = 0.6 * (recHits.size / n) + 0.4 * quality;
+
+    let steer = 0;
+    if (boost.size) steer = f.genre.filter((g) => boost.has(Number(g.id))).length / boost.size;
+
+    const parts = active.length
+      ? [
+          [0.55, thread.score],
+          [0.2, breadth],
+          [0.25, buzz],
+        ]
+      : [
+          [0.65, breadth],
+          [0.35, buzz],
+        ];
+    if (boost.size) parts.push([0.3, steer]);
+    const totalW = parts.reduce((a, [w]) => a + w, 0);
+    const score = (parts.reduce((a, [w, v]) => a + w * v, 0) / totalW) * 100;
+
+    // Explanations.
+    const reasons: string[] = [];
+    for (const t of thread.matched.filter((t) => ["director", "writer"].includes(t.category)).slice(0, 2)) {
+      reasons.push(`${t.category === "director" ? "Directed" : "Written"} by ${t.label}, like ${list(t.movies, 2)}`);
+    }
+    const castHit = thread.matched.find((t) => t.category === "cast");
+    if (castHit) reasons.push(`Stars ${castHit.label}, like ${list(castHit.movies, 2)}`);
+    if (recHits.size >= 2) reasons.push(`Fans of ${list([...recHits], 3)} also liked this`);
+    else if (recHits.size === 1) reasons.push(`Fans of ${[...recHits][0]} also liked this`);
+    if (!active.length) {
+      const closest = sims.indexOf(Math.max(...sims));
+      if (sims[closest] > 0) reasons.push(`Closest to ${seedTitles[closest]}`);
+    }
+
+    scored.push({ details: d, score, matched: thread.matched, reasons });
+  });
+  scored.sort((a, b) => b.score - a.score);
+
+  // ---- 5. "But…" rerank with Claude -------------------------------------
   const aiReasons = new Map<number, string>();
-  let finalScore = new Map(scored.map((s) => [s.details.id, s.taste]));
+  const finalScore = new Map(scored.map((s) => [s.details.id, s.score]));
   if (steering) {
-    const top = scored.slice(0, RERANK_LIMIT);
     try {
       const fits = await rerank(
-        lovedTitles,
-        hatedTitles,
+        seedTitles,
         modifier,
-        top.map((s) => ({
+        scored.slice(0, RERANK_LIMIT).map((s) => ({
           id: s.details.id,
           title: s.details.title,
           year: year(s.details.release_date),
@@ -439,14 +444,12 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
         })),
       );
       if (fits.size) {
-        finalScore = new Map(
-          scored.map((s) => {
-            const fit = fits.get(s.details.id);
-            if (fit) aiReasons.set(s.details.id, fit.reason);
-            // Blend: taste profile 40%, request fit 60%. Unrated movies sink.
-            return [s.details.id, 0.4 * s.taste + (fit ? 6 * fit.fit : 0)];
-          }),
-        );
+        for (const s of scored) {
+          const fit = fits.get(s.details.id);
+          if (fit) aiReasons.set(s.details.id, fit.reason);
+          // Blend: common thread 40%, request fit 60%. Unrated movies sink.
+          finalScore.set(s.details.id, 0.4 * s.score + (fit ? 6 * fit.fit : 0));
+        }
         scored = [...scored].sort((a, b) => finalScore.get(b.details.id)! - finalScore.get(a.details.id)!);
       }
     } catch (err) {
@@ -456,9 +459,9 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   }
 
   // Drop matches we can't explain.
-  scored = scored.filter((s) => s.reasons.length > 0 || aiReasons.has(s.details.id));
+  scored = scored.filter((s) => s.matched.length || s.reasons.length || aiReasons.has(s.details.id));
 
-  // ---- 5. IMDb ratings (filter + display) -------------------------------
+  // ---- 6. IMDb ratings (filter + display) -------------------------------
   const wantImdb = omdbEnabled();
   if (req.minImdb && !wantImdb) notes.push("The IMDb filter needs OMDB_API_KEY on the server, so it was ignored.");
   const imdb = new Map<number, number | null>();
@@ -482,7 +485,6 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       kept.push(s);
     }
   }
-
   if (filteredByRating) {
     notes.push(`${filteredByRating} match${filteredByRating === 1 ? " was" : "es were"} hidden by your rating filters.`);
   }
@@ -499,12 +501,14 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       imdbRating: imdb.get(d.id) ?? null,
       imdbUrl: d.imdb_id ? `https://www.imdb.com/title/${d.imdb_id}/` : null,
       letterboxdUrl: `https://letterboxd.com/tmdb/${d.id}/`,
-      score: Math.round(Math.min(100, finalScore.get(d.id) ?? s.taste)),
+      score: Math.round(Math.min(100, finalScore.get(d.id) ?? s.score)),
+      matched: s.matched
+        .filter((t) => !["director", "writer", "cast"].includes(t.category))
+        .map((t) => t.label),
       reasons: s.reasons,
       aiReason: aiReasons.get(d.id) ?? null,
-      warnings: s.warnings,
     };
   });
 
-  return { results, notes, steering: steering ? { themes: steering.themes } : null };
+  return { traits, results, notes, steering: steering ? { themes: steering.themes } : null };
 }

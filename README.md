@@ -1,13 +1,15 @@
 # watch-next
 
-Tell it a few movies you love (and a few you didn't), get recommendations for what to watch
-next — matched on **genre, vibe (themes/mood/setting), directors, writers and cast**.
+Pick 2–5 movies you're in the mood for (3 works best). watch-next works out **what they have in
+common** (genres, themes and vibe, directors, writers, cast, era, language) and finds movies that
+share that thread, not just ones similar to one of them.
 
-- **Loved / didn't like:** disliked movies steer results away from what sets them apart from
-  the ones you love, and results that still resemble them carry a ⚠ warning.
-- **"Like these, but…":** type "funnier", "set in space", "under 2 hours"… and Claude turns it
-  into search hints, then re-ranks the top matches by reading their synopses. *(optional)*
+- **What they have in common:** shown as tags before the results. Switch off anything you don't
+  care about ("ignore the era") and the results update.
+- **"Like these, but…":** "shorter", "funnier", "not like Tenet"… Claude turns it into search
+  hints, then re-ranks the top matches by reading their synopses. *(optional)*
 - **Minimum IMDb / TMDB rating filters.** IMDb ratings come from OMDb. *(IMDb optional)*
+- **One-off searches:** nothing is saved; swap a movie out or start over any time.
 
 Built with Next.js (App Router) + TypeScript + Tailwind, using data from [TMDB](https://www.themoviedb.org/).
 
@@ -34,22 +36,21 @@ Built with Next.js (App Router) + TypeScript + Tailwind, using data from [TMDB](
 
 All TMDB calls happen server-side (`src/app/api/*`), so your key is never sent to the browser.
 
-1. **Build a taste profile** from your picks (`src/lib/recommend.ts`): their genres, TMDB keywords
-   (the "vibe" — e.g. *dystopia*, *heist*, *coming of age*), directors, writers and top-billed cast,
-   remembering which of your movies each one came from.
-2. **Gather candidates** from TMDB's recommendations/similar lists for each pick, the other films of
-   your picks' directors and writers, and a keyword-based discover search.
-3. **Score** the best ~45 candidates against your profile. Each signal is 0–1 and weighted by the
-   "What matters to you" sliders, plus a small boost for movies TMDB says fans of your picks also
-   liked and for well-rated films.
-4. **Dislikes:** features of your disliked movies that your loved ones *don't* share (e.g. a
-   director, themes) reduce a candidate's score by up to 70%.
-5. **"But…" steering** (optional): Claude extracts genres to boost/avoid, themes, and
+1. **Find the common thread** (`src/lib/recommend.ts`): every genre, TMDB keyword (the "vibe",
+   e.g. *heist*, *nonlinear timeline*), director, writer, top-billed actor, decade and non-English
+   language that at least two of your picks share becomes a trait.
+2. **Gather candidates** from TMDB's recommendations/similar lists for each pick, other films by
+   shared directors/writers, and discover searches on the shared themes, genres and era.
+3. **Score** the best ~45 candidates: 55% how much of the active common thread they have (each
+   kind of trait counts once, weighted by how many picks share it), 20% how evenly they resemble
+   *all* your picks, 25% buzz (TMDB "fans also liked" from several picks + rating). Candidates with
+   almost none of the thread are dropped.
+4. **"But…" steering** (optional): Claude extracts genres to boost/avoid, themes, and
    runtime/year limits, which add candidates and filter them; then Claude rates the top 30 for
-   fit and the final score blends taste (40%) with fit (60%).
-6. **Rating filters** are applied last, walking down the ranked list until 24 results pass.
-7. **Explain** each result: "Directed by Denis Villeneuve (Arrival)", "Same vibe: artificial
-   intelligence, dystopia", etc.
+   fit and the final score blends the common thread (40%) with fit (60%).
+5. **Rating filters** are applied last, walking down the ranked list until 24 results pass.
+6. **Explain** each result with the shared traits it matches, plus "Directed by Quentin
+   Tarantino, like Reservoir Dogs, Pulp Fiction" and similar.
 
 ## Project layout
 
@@ -57,15 +58,16 @@ All TMDB calls happen server-side (`src/app/api/*`), so your key is never sent t
 src/lib/tmdb.ts               TMDB API client (cached for 24h)
 src/lib/omdb.ts               IMDb ratings via OMDb
 src/lib/steer.ts              "Like these, but…" via Claude (interpret + rerank)
-src/lib/recommend.ts          taste profile, dislikes, scoring, filters
+src/lib/recommend.ts          common thread, candidates, scoring, filters
 src/app/api/search/route.ts   GET  /api/search?q=...
-src/app/api/recommend/route.ts POST /api/recommend { loved, hated?, weights?, modifier?, minImdb?, minTmdb? }
+src/app/api/recommend/route.ts POST /api/recommend { movies, disabledTraits?, modifier?, minImdb?, minTmdb? }
 src/components/WatchNext.tsx  the UI
 ```
 
 ## Ideas for next steps
 
-- Hide movies you've already seen / "not interested" buttons
+- Connect Letterboxd (upload your data export): hide movies you've seen, pick from your
+  diary sorted by rating
 - Group mode: friends add picks via a shared link, rank by the least-happy person
 - Filter by decade, runtime or streaming availability (TMDB `watch/providers`)
 - Shareable URLs for a set of picks
