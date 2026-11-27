@@ -180,8 +180,8 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
           watch<span className="text-amber-400">next</span>
         </h1>
         <p className="mt-2 max-w-xl text-zinc-400">
-          Pick 3 movies you&apos;re in the mood for. We&apos;ll work out what they have in common and find more like
-          that.
+          Pick 2 or more movies you&apos;re in the mood for. We&apos;ll work out what they have in common and find more
+          like that.
         </p>
       </header>
 
@@ -197,7 +197,7 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
                   onClick={() => inputRef.current?.focus()}
                   className="flex aspect-[2/3] items-center justify-center rounded-xl border-2 border-dashed border-zinc-800 text-sm text-zinc-600 hover:border-zinc-600 hover:text-zinc-400"
                 >
-                  {i < SUGGESTED_PICKS ? `Movie ${i + 1}` : "+ optional"}
+                  {i < MIN_PICKS ? `Movie ${i + 1}` : "+ optional"}
                 </button>
               );
             }
