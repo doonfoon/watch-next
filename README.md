@@ -6,8 +6,10 @@ share that thread, not just ones similar to one of them.
 
 - **What they have in common:** shown as tags before the results. Switch off anything you don't
   care about ("ignore the era") and the results update.
-- **"Like these, but…":** "shorter", "funnier", "not like Tenet"… Claude turns it into search
-  hints, then re-ranks the top matches by reading their synopses. *(optional)*
+- **"Like these, but…":** "funnier", "under 2 hours", "not in English", "from the 80s",
+  "hidden gems", "not like Tenet", "set on a boat"… Understood by built-in rules, so it's free
+  (`src/lib/modifiers.ts`). Anything else is tried as a TMDB theme keyword; if an Anthropic key is
+  configured, Claude handles whatever the rules can't.
 - **Minimum IMDb / TMDB rating filters.** IMDb ratings come from OMDb. *(IMDb optional)*
 - **One-off searches:** nothing is saved; swap a movie out or start over any time.
 
@@ -23,8 +25,8 @@ Built with Next.js (App Router) + TypeScript + Tailwind, using data from [TMDB](
    Optional keys (features hide themselves when a key is missing):
    - `OMDB_API_KEY` for IMDb ratings and the IMDb filter (free tier: 1,000 lookups/day;
      one recommendation uses up to ~25–60).
-   - `ANTHROPIC_API_KEY` for "Like these, but…". Each steered request makes two small Claude
-     calls (a few cents at most) and adds several seconds.
+   - `ANTHROPIC_API_KEY` (not required): "Like these, but…" works without it. With a key, Claude
+     interprets only the phrases the built-in rules don't understand, then re-ranks the results.
 3. Install and run:
    ```bash
    npm install
@@ -45,9 +47,10 @@ All TMDB calls happen server-side (`src/app/api/*`), so your key is never sent t
    kind of trait counts once, weighted by how many picks share it), 20% how evenly they resemble
    *all* your picks, 25% buzz (TMDB "fans also liked" from several picks + rating). Candidates with
    almost none of the thread are dropped.
-4. **"But…" steering** (optional): Claude extracts genres to boost/avoid, themes, and
-   runtime/year limits, which add candidates and filter them; then Claude rates the top 30 for
-   fit and the final score blends the common thread (40%) with fit (60%).
+4. **"But…" steering:** rules turn phrases into genres to favor/avoid, runtime, year, language and
+   popularity limits, and theme keywords; these add candidates, filter them, and add a "fit" term to
+   the score. "Not like X" looks X up and penalizes what X has that none of your picks do. With
+   an Anthropic key, Claude handles phrases the rules don't recognise and re-ranks the top 30.
 5. **Rating filters** are applied last, walking down the ranked list until 24 results pass.
 6. **Explain** each result with the shared traits it matches, plus "Directed by Quentin
    Tarantino, like Reservoir Dogs, Pulp Fiction" and similar.
@@ -57,7 +60,8 @@ All TMDB calls happen server-side (`src/app/api/*`), so your key is never sent t
 ```
 src/lib/tmdb.ts               TMDB API client (cached for 24h)
 src/lib/omdb.ts               IMDb ratings via OMDb
-src/lib/steer.ts              "Like these, but…" via Claude (interpret + rerank)
+src/lib/modifiers.ts          "Like these, but…" rules (free)
+src/lib/steer.ts              optional Claude fallback for phrases the rules don't understand
 src/lib/recommend.ts          common thread, candidates, scoring, filters
 src/app/api/search/route.ts   GET  /api/search?q=...
 src/app/api/recommend/route.ts POST /api/recommend { movies, disabledTraits?, modifier?, minImdb?, minTmdb? }

@@ -1,11 +1,14 @@
 import { getImdbRating, omdbEnabled } from "./omdb";
-import { aiEnabled, interpretModifier, rerank, type Steering } from "./steer";
+import { isEmptySteering, mergeSteering, parseModifier, type Steering } from "./modifiers";
+import { aiEnabled, interpretModifier, rerank } from "./steer";
 import {
   discover,
   findKeyword,
   getMovieDetails,
   getPersonMovies,
   posterUrl,
+  searchMovies,
+  type Keyword,
   type MovieDetails,
   type MovieSummary,
 } from "./tmdb";
@@ -31,7 +34,7 @@ export interface RecommendRequest {
   movies: number[];
   /** Trait ids the user switched off. */
   disabledTraits?: string[];
-  /** Free text for "like these, but…", e.g. "shorter, not like Tenet". */
+  /** Free text for "like these, but…", e.g. "shorter, not like Tenet". Parsed by rules (src/lib/modifiers.ts). */
   modifier?: string;
   minImdb?: number;
   minTmdb?: number;
@@ -57,7 +60,10 @@ export interface RecommendResponse {
   traits: Trait[];
   results: Recommendation[];
   notes: string[];
-  steering: { themes: string[] } | null;
+  /** What we applied from the "but…" box, e.g. "Funnier", "Not like Tenet (2020)". */
+  understood: string[];
+  /** Phrases from the "but…" box we couldn't use. */
+  notUnderstood: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -249,24 +255,86 @@ const traitKey = (t: Trait) => Number(t.id.split(":")[1]);
 // Pipeline
 // ---------------------------------------------------------------------------
 
+/** Look up a "not like …" title on TMDB. */
+async function resolveTitle(title: string): Promise<MovieDetails | null> {
+  try {
+    const [hit] = await searchMovies(title);
+    return hit ? await getMovieDetails(hit.id, ["recommendations"]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A theme phrase only counts if TMDB's keyword is actually about it ("boat" → "boat", not "boating accident"). */
+function keywordFits(phrase: string, keyword: Keyword | null): keyword is Keyword {
+  if (!keyword) return false;
+  const singular = (x: string) => x.toLowerCase().replace(/(?<=\w{3})s$/, "");
+  const a = singular(phrase);
+  const b = singular(keyword.name);
+  return a === b || b.includes(a) || a.includes(b);
+}
+
+const NON_ENGLISH_SAMPLE = ["ko", "ja", "fr", "es"];
+
 export async function recommend(req: RecommendRequest): Promise<RecommendResponse> {
   const notes: string[] = [];
   const modifier = req.modifier?.trim() || "";
-  const useAi = Boolean(modifier) && aiEnabled();
-  if (modifier && !useAi) notes.push("“But…” requests need ANTHROPIC_API_KEY on the server, so it was ignored.");
+  const parsed = parseModifier(modifier);
+  const understood = parsed.understood.filter((u) => !u.startsWith("Not like "));
+  const notUnderstood: string[] = [];
 
-  const seeds = await Promise.all(req.movies.map((id) => getMovieDetails(id, ["recommendations", "similar"])));
+  const [seeds, notLikeRaw, themeLookups] = await Promise.all([
+    Promise.all(req.movies.map((id) => getMovieDetails(id, ["recommendations", "similar"]))),
+    Promise.all(parsed.notLike.map(resolveTitle)),
+    Promise.all(
+      [...parsed.steering.themes.map((t) => ({ t, fromRule: true })), ...parsed.themePhrases.map((t) => ({ t, fromRule: false }))].map(
+        async ({ t, fromRule }) => ({ phrase: t, fromRule, keyword: await findKeyword(t).catch(() => null) }),
+      ),
+    ),
+  ]);
   const n = seeds.length;
   const seedTitles = seeds.map((m) => m.title);
   const seedFeatures = seeds.map(featuresOf);
 
-  // Start interpreting the "but…" text while we gather candidates.
-  const steeringPromise: Promise<Steering | null> = useAi
-    ? interpretModifier(seedTitles, modifier).catch((err) => {
-        console.error("interpretModifier failed", err);
-        return null;
-      })
-    : Promise.resolve(null);
+  // "Not like X": resolved titles count as understood.
+  const notLike = notLikeRaw.filter((m): m is MovieDetails => m !== null && !req.movies.includes(m.id));
+  parsed.notLike.forEach((t, i) => {
+    const m = notLikeRaw[i];
+    if (m) understood.push(`Not like ${m.title}${m.release_date ? ` (${year(m.release_date)})` : ""}`);
+    else notUnderstood.push(`not like ${t}`);
+  });
+
+  // Themes: rule themes ("space") always count; free-text ones only if TMDB has a matching keyword.
+  const themeKeywords: Keyword[] = [];
+  for (const { phrase, fromRule, keyword } of themeLookups) {
+    if (keyword && (fromRule || keywordFits(phrase, keyword))) {
+      themeKeywords.push(keyword);
+      if (!fromRule) understood.push(`About: ${keyword.name}`);
+    } else if (!fromRule) {
+      notUnderstood.push(phrase);
+    }
+  }
+
+  let steering: Steering = parsed.steering;
+
+  // Optional: if a Claude key is configured, let it handle what the rules couldn't.
+  let aiUsed = false;
+  if (notUnderstood.length && aiEnabled()) {
+    try {
+      const ai = await interpretModifier(seedTitles, modifier);
+      if (ai) {
+        steering = mergeSteering(steering, ai);
+        const extra = await Promise.all(ai.themes.map((t) => findKeyword(t).catch(() => null)));
+        themeKeywords.push(...extra.filter((k): k is Keyword => k !== null));
+        understood.push(...notUnderstood.map((p) => `“${p}” (via AI)`));
+        notUnderstood.length = 0;
+        aiUsed = true;
+      }
+    } catch (err) {
+      console.error("interpretModifier failed", err);
+    }
+  }
+  const steered = !isEmptySteering(steering) || themeKeywords.length > 0;
 
   // ---- 1. What do the picks have in common? ------------------------------
   const traits = findSharedTraits(seeds);
@@ -279,7 +347,7 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
 
   // ---- 2. Gather candidates ---------------------------------------------
   type Candidate = { summary: MovieSummary; recHits: Set<string>; sourceHits: number };
-  const exclude = new Set(req.movies);
+  const exclude = new Set([...req.movies, ...notLike.map((m) => m.id)]);
   const candidates = new Map<number, Candidate>();
   const add = (m: MovieSummary, recFrom?: string) => {
     if (exclude.has(m.id) || m.adult) return;
@@ -299,66 +367,102 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   const sharedGenres = activeOf("genre").map(traitKey);
   const sharedKeywords = activeOf("keyword").map(traitKey);
   const safe = (p: Promise<MovieSummary[]>) => p.catch(() => [] as MovieSummary[]);
-  const extra = await Promise.all([
+  const none = Promise.resolve([] as MovieSummary[]);
+
+  // Discover searches that respect the "but…" limits.
+  const limits = {
+    withoutGenreIds: steering.avoidGenreIds,
+    minYear: steering.minYear ?? undefined,
+    maxYear: steering.maxYear ?? undefined,
+    maxRuntime: steering.maxRuntime ?? undefined,
+    minRuntime: steering.minRuntime ?? undefined,
+    language: steering.onlyLanguage ?? undefined,
+    maxVotes: steering.preferObscure ? 3000 : undefined,
+  };
+  const steerGenres = steering.boostGenreIds.length ? steering.boostGenreIds : sharedGenres;
+  const themeIds = themeKeywords.map((k) => k.id);
+
+  const groups = await Promise.all([
     ...activeOf("director").map((t) => safe(getPersonMovies(traitKey(t), "Director"))),
     ...activeOf("writer").map((t) => safe(getPersonMovies(traitKey(t), "Writing"))),
-    sharedKeywords.length
-      ? safe(discover({ keywordIds: sharedKeywords, genreIds: sharedGenres, ...eraLimits }))
-      : Promise.resolve([]),
-    sharedGenres.length && era
-      ? safe(discover({ genreIds: sharedGenres, ...eraLimits }))
-      : Promise.resolve([]),
+    sharedKeywords.length ? safe(discover({ keywordIds: sharedKeywords, genreIds: sharedGenres, ...eraLimits })) : none,
+    sharedGenres.length && era ? safe(discover({ genreIds: sharedGenres, ...eraLimits })) : none,
+    ...(steered
+      ? [
+          themeIds.length ? safe(discover({ ...limits, keywordIds: themeIds, genreIds: steerGenres })) : none,
+          sharedKeywords.length ? safe(discover({ ...limits, keywordIds: sharedKeywords, genreIds: steerGenres })) : none,
+          steerGenres.length ? safe(discover({ ...limits, genreIds: steerGenres })) : none,
+          ...(steering.excludeLanguage === "en"
+            ? NON_ENGLISH_SAMPLE.map((language) => safe(discover({ ...limits, genreIds: steerGenres, language })))
+            : []),
+        ]
+      : []),
   ]);
-  for (const group of extra) for (const m of group) add(m);
-
-  const steering = await steeringPromise;
-  if (useAi && !steering) notes.push("Couldn’t interpret the “but…” request, so it was skipped.");
-  if (steering) {
-    const themeKeywords = (await Promise.all(steering.themes.map((t) => findKeyword(t).catch(() => null)))).filter(
-      (k) => k !== null,
-    );
-    const limits = {
-      withoutGenreIds: steering.avoidGenreIds,
-      minYear: steering.minYear ?? undefined,
-      maxYear: steering.maxYear ?? undefined,
-      maxRuntime: steering.maxRuntime ?? undefined,
-    };
-    const genreIds = steering.boostGenreIds.length ? steering.boostGenreIds : sharedGenres;
-    const steered = await Promise.all([
-      themeKeywords.length
-        ? safe(discover({ ...limits, keywordIds: themeKeywords.map((k) => k.id), genreIds }))
-        : Promise.resolve([]),
-      sharedKeywords.length ? safe(discover({ ...limits, keywordIds: sharedKeywords, genreIds })) : Promise.resolve([]),
-    ]);
-    for (const group of steered) for (const m of group) add(m);
-  }
+  for (const group of groups) for (const m of group) add(m);
 
   // ---- 3. Hard filters + cheap pre-rank ---------------------------------
   const inYearRange = (date?: string) => {
     const y = Number(year(date));
-    return (!steering?.minYear || y >= steering.minYear) && (!steering?.maxYear || y <= steering.maxYear);
+    return (!steering.minYear || y >= steering.minYear) && (!steering.maxYear || y <= steering.maxYear);
   };
-  const avoid = new Set(steering?.avoidGenreIds ?? []);
-  const boost = new Set(steering?.boostGenreIds ?? []);
+  const languageOk = (lang?: string) =>
+    (!steering.onlyLanguage || lang === steering.onlyLanguage) &&
+    (!steering.excludeLanguage || (lang !== undefined && lang !== steering.excludeLanguage));
+  const avoid = new Set(steering.avoidGenreIds);
+  const boost = new Set(steering.boostGenreIds);
+  const themeSet = new Set(themeIds);
   const sharedGenreSet = new Set(sharedGenres);
-  const detailLimit = steering || req.minImdb || req.minTmdb ? 60 : 45;
+  const detailLimit = steered || req.minImdb || req.minTmdb ? 60 : 45;
 
   const pre = [...candidates.values()]
     .filter((c) => (c.summary.vote_count ?? 0) >= 30 && c.summary.release_date)
-    .filter((c) => !(c.summary.genre_ids ?? []).some((g) => avoid.has(g)) && inYearRange(c.summary.release_date))
+    .filter((c) => !(c.summary.genre_ids ?? []).some((g) => avoid.has(g)))
+    .filter((c) => inYearRange(c.summary.release_date) && languageOk(c.summary.original_language))
     .filter((c) => !req.minTmdb || (c.summary.vote_average ?? 0) >= req.minTmdb - 0.3)
     .map((c) => {
       const g = c.summary.genre_ids ?? [];
+      const votes = c.summary.vote_count ?? 0;
       const genreHit = sharedGenreSet.size ? g.filter((id) => sharedGenreSet.has(id)).length / sharedGenreSet.size : 0;
       const steerHit = boost.size ? g.filter((id) => boost.has(id)).length / boost.size : 0;
-      const votes = Math.log10((c.summary.vote_count ?? 0) + 1) / 4;
+      const obscure = steering.preferObscure && votes < 3000 ? 1.5 : 0;
       // Being recommended from several picks is the strongest "fits the group" signal.
-      return { c, pre: c.recHits.size * 2.5 + c.sourceHits * 0.5 + genreHit * 2 + steerHit * 3 + votes };
+      return {
+        c,
+        pre: c.recHits.size * 2.5 + c.sourceHits * 0.5 + genreHit * 2 + steerHit * 3 + obscure + Math.log10(votes + 1) / 4,
+      };
     })
     .sort((a, b) => b.pre - a.pre)
     .slice(0, detailLimit);
 
   const details = await mapLimit(pre, 8, ({ c }) => getMovieDetails(c.summary.id).catch(() => null));
+
+  // "Not like X": what X has that none of the picks do.
+  const seedIds = (cat: TraitCategory) => new Set(seedFeatures.flatMap((f) => f[cat].map((e) => String(e.id))));
+  const seedUnion = Object.fromEntries(
+    (["genre", "keyword", "director", "writer", "cast"] as const).map((c) => [c, seedIds(c)]),
+  ) as Record<"genre" | "keyword" | "director" | "writer" | "cast", Set<string>>;
+  const avoidProfiles = notLike.map((x) => {
+    const f = featuresOf(x);
+    const distinct = (cat: keyof typeof seedUnion) =>
+      new Set(f[cat].map((e) => String(e.id)).filter((id) => !seedUnion[cat].has(id)));
+    return {
+      genre: distinct("genre"),
+      keyword: distinct("keyword"),
+      people: new Set([...distinct("director"), ...distinct("writer"), ...distinct("cast")]),
+      recs: new Set((x.recommendations?.results ?? []).map((m) => m.id)),
+    };
+  });
+  const notLikePenalty = (f: Features, id: number) =>
+    Math.max(
+      0,
+      ...avoidProfiles.map((p) => {
+        const has = (set: Set<string>, es: Entity[]) => es.filter((e) => set.has(String(e.id))).length;
+        const genreFrac = f.genre.length ? has(p.genre, f.genre) / f.genre.length : 0;
+        const kw = Math.min(1, has(p.keyword, f.keyword) / 3);
+        const people = has(p.people, [...f.director, ...f.writer, ...f.cast]) > 0 ? 1 : 0;
+        return clamp01(0.25 * genreFrac + 0.4 * kw + 0.35 * people + (p.recs.has(id) ? 0.3 : 0));
+      }),
+    );
 
   // ---- 4. Score ----------------------------------------------------------
   interface Scored {
@@ -371,7 +475,8 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   let scored: Scored[] = [];
   details.forEach((d, i) => {
     if (!d) return;
-    if (steering?.maxRuntime && d.runtime && d.runtime > steering.maxRuntime) return;
+    if (steering.maxRuntime && d.runtime && d.runtime > steering.maxRuntime) return;
+    if (steering.minRuntime && d.runtime && d.runtime < steering.minRuntime) return;
     if (req.minTmdb && ((d.vote_count ?? 0) < MIN_TMDB_VOTES || (d.vote_average ?? 0) < req.minTmdb)) {
       filteredByRating++;
       return;
@@ -381,7 +486,8 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     const recHits = pre[i].c.recHits;
     const thread = threadScore(active, f, d.release_date);
     // Must share some of the common thread, not just be recommended from one pick.
-    if (active.length && thread.score < MIN_THREAD) return;
+    // A "but…" request is allowed to pull further from it.
+    if (active.length && thread.score < (steered ? MIN_THREAD / 2 : MIN_THREAD)) return;
 
     // Breadth: resembles all the picks, not just one of them.
     const sims = seedFeatures.map((sf) => seedSimilarity(f, sf));
@@ -391,8 +497,13 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     const quality = clamp01(((d.vote_average ?? 0) - 5) / 3.5) * Math.min(1, Math.log10(votes + 1) / 3.5);
     const buzz = 0.6 * (recHits.size / n) + 0.4 * quality;
 
-    let steer = 0;
-    if (boost.size) steer = f.genre.filter((g) => boost.has(Number(g.id))).length / boost.size;
+    // Fit to the "but…" request.
+    const steerParts: number[] = [];
+    if (boost.size) steerParts.push(f.genre.filter((g) => boost.has(Number(g.id))).length / boost.size);
+    const themeHit = f.keyword.find((k) => themeSet.has(Number(k.id)));
+    if (themeSet.size) steerParts.push(themeHit ? 1 : 0);
+    if (steering.preferObscure) steerParts.push(votes < 1500 ? 1 : votes < 5000 ? 0.6 : votes < 15000 ? 0.25 : 0);
+    const steer = steerParts.length ? steerParts.reduce((a, b) => a + b, 0) / steerParts.length : 0;
 
     const parts = active.length
       ? [
@@ -404,12 +515,14 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
           [0.65, breadth],
           [0.35, buzz],
         ];
-    if (boost.size) parts.push([0.3, steer]);
+    if (steerParts.length) parts.push([0.4, steer]);
     const totalW = parts.reduce((a, [w]) => a + w, 0);
-    const score = (parts.reduce((a, [w, v]) => a + w * v, 0) / totalW) * 100;
+    const penalty = avoidProfiles.length ? notLikePenalty(f, d.id) : 0;
+    const score = (parts.reduce((a, [w, v]) => a + w * v, 0) / totalW) * (1 - 0.6 * penalty) * 100;
 
     // Explanations.
     const reasons: string[] = [];
+    if (themeHit) reasons.push(`About ${themeHit.name}`);
     for (const t of thread.matched.filter((t) => ["director", "writer"].includes(t.category)).slice(0, 2)) {
       reasons.push(`${t.category === "director" ? "Directed" : "Written"} by ${t.label}, like ${list(t.movies, 2)}`);
     }
@@ -426,10 +539,10 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   });
   scored.sort((a, b) => b.score - a.score);
 
-  // ---- 5. "But…" rerank with Claude -------------------------------------
+  // ---- 5. Optional AI rerank (only when Claude handled part of the request) ---
   const aiReasons = new Map<number, string>();
   const finalScore = new Map(scored.map((s) => [s.details.id, s.score]));
-  if (steering) {
+  if (aiUsed) {
     try {
       const fits = await rerank(
         seedTitles,
@@ -454,7 +567,6 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       }
     } catch (err) {
       console.error("rerank failed", err);
-      notes.push("AI reranking failed; showing standard matches for your “but…” request.");
     }
   }
 
@@ -510,5 +622,5 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     };
   });
 
-  return { traits, results, notes, steering: steering ? { themes: steering.themes } : null };
+  return { traits, results, notes, understood, notUnderstood };
 }

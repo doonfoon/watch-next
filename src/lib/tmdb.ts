@@ -125,6 +125,9 @@ export async function discover(opts: {
   minYear?: number;
   maxYear?: number;
   maxRuntime?: number;
+  minRuntime?: number;
+  language?: string;
+  maxVotes?: number;
 }): Promise<MovieSummary[]> {
   const data = await tmdb<Paged<MovieSummary>>("/discover/movie", {
     with_keywords: opts.keywordIds?.join("|"), // "|" = OR
@@ -133,6 +136,9 @@ export async function discover(opts: {
     "primary_release_date.gte": opts.minYear ? `${opts.minYear}-01-01` : undefined,
     "primary_release_date.lte": opts.maxYear ? `${opts.maxYear}-12-31` : undefined,
     "with_runtime.lte": opts.maxRuntime,
+    "with_runtime.gte": opts.minRuntime,
+    with_original_language: opts.language,
+    "vote_count.lte": opts.maxVotes,
     sort_by: "vote_count.desc",
     include_adult: "false",
     "vote_count.gte": 100,

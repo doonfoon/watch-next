@@ -42,7 +42,8 @@ interface Response {
   traits: Trait[];
   results: Recommendation[];
   notes: string[];
-  steering: { themes: string[] } | null;
+  understood: string[];
+  notUnderstood: string[];
 }
 
 const MIN_PICKS = 2;
@@ -50,7 +51,16 @@ const MAX_PICKS = 5;
 const SUGGESTED_PICKS = 3;
 const IMDB_OPTIONS = [0, 6, 6.5, 7, 7.5, 8, 8.5];
 const TMDB_OPTIONS = [0, 6, 6.5, 7, 7.5, 8];
-const MODIFIER_EXAMPLES = ["funnier", "shorter", "darker", "more recent", "less violent", "not in English"];
+const MODIFIER_EXAMPLES = [
+  "funnier",
+  "darker",
+  "shorter",
+  "more recent",
+  "older",
+  "less violent",
+  "not in English",
+  "hidden gems",
+];
 
 const CATEGORY_LABEL: Record<TraitCategory, string> = {
   genre: "Genre",
@@ -79,6 +89,7 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
   const searchId = useRef(0);
   const requestId = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const modifierRef = useRef<HTMLInputElement>(null);
 
   const pickKey = picks.map((p) => p.id).join(",");
   const stale = data !== null && pickKey !== searchedPicks;
@@ -139,7 +150,7 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
           body: JSON.stringify({
             movies: picks.map((p) => p.id),
             disabledTraits,
-            modifier: features.ai ? modifier : undefined,
+            modifier,
             minImdb: features.imdb ? minImdb : undefined,
             minTmdb,
           }),
@@ -263,37 +274,41 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
 
       {/* Refine */}
       <section className="mt-6 grid gap-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 sm:grid-cols-[1fr_auto]">
-        {features.ai ? (
-          <div>
-            <label className="block text-sm text-zinc-300" htmlFor="modifier">
-              Like these, but… <span className="text-zinc-500">(optional)</span>
-            </label>
-            <input
-              id="modifier"
-              value={modifier}
-              maxLength={200}
-              onChange={(e) => setModifier(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && picks.length >= MIN_PICKS && findMovies()}
-              placeholder="e.g. shorter, more recent, not like Tenet"
-              className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none placeholder:text-zinc-500 focus:border-amber-400"
-            />
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {MODIFIER_EXAMPLES.map((ex) => (
-                <button
-                  key={ex}
-                  onClick={() => setModifier((m) => (m ? `${m}, ${ex}` : ex))}
-                  className="rounded-full border border-zinc-800 px-2.5 py-0.5 text-xs text-zinc-400 hover:border-zinc-600 hover:text-zinc-200"
-                >
-                  + {ex}
-                </button>
-              ))}
-            </div>
+        <div>
+          <label className="block text-sm text-zinc-300" htmlFor="modifier">
+            Like these, but… <span className="text-zinc-500">(optional)</span>
+          </label>
+          <input
+            ref={modifierRef}
+            id="modifier"
+            value={modifier}
+            maxLength={200}
+            onChange={(e) => setModifier(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && picks.length >= MIN_PICKS && findMovies()}
+            placeholder="e.g. shorter, more recent, not like Tenet"
+            className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none placeholder:text-zinc-500 focus:border-amber-400"
+          />
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {MODIFIER_EXAMPLES.map((ex) => (
+              <button
+                key={ex}
+                onClick={() => setModifier((m) => (m ? `${m}, ${ex}` : ex))}
+                className="rounded-full border border-zinc-800 px-2.5 py-0.5 text-xs text-zinc-400 hover:border-zinc-600 hover:text-zinc-200"
+              >
+                + {ex}
+              </button>
+            ))}
+            <button
+              onClick={() => {
+                setModifier((m) => (m ? `${m}, not like ` : "not like "));
+                modifierRef.current?.focus();
+              }}
+              className="rounded-full border border-zinc-800 px-2.5 py-0.5 text-xs text-zinc-400 hover:border-zinc-600 hover:text-zinc-200"
+            >
+              + not like…
+            </button>
           </div>
-        ) : (
-          <p className="self-center text-sm text-zinc-500">
-            “Like these, but…” is available when the site has an Anthropic API key.
-          </p>
-        )}
+        </div>
         <div className="flex gap-3 text-sm">
           <label className="block">
             <span className="text-zinc-300">Min IMDb</span>
@@ -334,7 +349,7 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
           disabled={picks.length < MIN_PICKS || loading}
           className="rounded-xl bg-amber-400 px-6 py-3 font-semibold text-zinc-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
         >
-          {loading ? (modifier && features.ai ? "Asking Claude…" : "Finding movies…") : "Find movies"}
+          {loading ? "Finding movies…" : "Find movies"}
         </button>
         {picks.length > 0 && (
           <button onClick={startOver} className="text-sm text-zinc-500 hover:text-zinc-200">
@@ -396,8 +411,21 @@ export default function WatchNext({ features }: { features: { ai: boolean; imdb:
       {data && (
         <section className={`mt-10 transition-opacity ${loading ? "opacity-50" : ""}`}>
           <h2 className="text-2xl font-semibold">Watch next</h2>
-          {data.steering && data.steering.themes.length > 0 && (
-            <p className="mt-1 text-sm text-zinc-400">Steered toward: {data.steering.themes.join(", ")}</p>
+          {data.understood.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-sm">
+              <span className="text-zinc-500">Applied:</span>
+              {data.understood.map((u) => (
+                <span key={u} className="rounded-full bg-amber-400/10 px-2.5 py-0.5 text-xs text-amber-200">
+                  {u}
+                </span>
+              ))}
+            </div>
+          )}
+          {data.notUnderstood.length > 0 && (
+            <p className="mt-2 text-sm text-zinc-500">
+              Didn&apos;t understand {data.notUnderstood.map((p) => `“${p}”`).join(", ")}, so{" "}
+              {data.notUnderstood.length === 1 ? "it was" : "they were"} skipped. Try the suggestions under the box.
+            </p>
           )}
           {data.notes.map((n) => (
             <p key={n} className="mt-2 text-sm text-zinc-500">

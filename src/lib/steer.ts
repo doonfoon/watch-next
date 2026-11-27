@@ -10,6 +10,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
+import { emptySteering, type Steering } from "./modifiers";
 import { GENRES } from "./tmdb";
 
 const MODEL = "claude-opus-5-5";
@@ -37,14 +38,6 @@ const SteeringSchema = z.object({
   max_year: z.number().nullable(),
 });
 
-export interface Steering {
-  boostGenreIds: number[];
-  avoidGenreIds: number[];
-  themes: string[];
-  maxRuntime: number | null;
-  minYear: number | null;
-  maxYear: number | null;
-}
 
 function toGenreIds(names: string[]): number[] {
   const wanted = new Set(names.map((n) => n.toLowerCase()));
@@ -75,6 +68,7 @@ export async function interpretModifier(seedTitles: string[], modifier: string):
   );
   if (!out) return null;
   return {
+    ...emptySteering(),
     boostGenreIds: toGenreIds(out.boost_genres),
     avoidGenreIds: toGenreIds(out.avoid_genres),
     themes: out.themes.slice(0, 4),
