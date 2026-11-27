@@ -45,7 +45,10 @@ export interface Recommendation {
   title: string;
   year: string | null;
   poster: string | null;
+  backdrop: string | null;
   overview: string;
+  runtime: number | null;
+  genres: string[];
   tmdbRating: number | null;
   imdbRating: number | null;
   imdbUrl: string | null;
@@ -608,7 +611,10 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       title: d.title,
       year: year(d.release_date),
       poster: posterUrl(d.poster_path, "w342"),
+      backdrop: posterUrl(d.backdrop_path, "w780"),
       overview: d.overview ?? "",
+      runtime: d.runtime || null,
+      genres: d.genres.map((g) => g.name),
       tmdbRating: d.vote_count ? Math.round((d.vote_average ?? 0) * 10) / 10 : null,
       imdbRating: imdb.get(d.id) ?? null,
       imdbUrl: d.imdb_id ? `https://www.imdb.com/title/${d.imdb_id}/` : null,

@@ -1,4 +1,4 @@
-import WatchNext from "@/components/WatchNext";
+import WolfpackPicks from "@/components/WolfpackPicks";
 import { omdbEnabled } from "@/lib/omdb";
 import { aiEnabled } from "@/lib/steer";
 
@@ -6,5 +6,5 @@ import { aiEnabled } from "@/lib/steer";
 export const dynamic = "force-dynamic";
 
 export default function Home() {
-  return <WatchNext features={{ ai: aiEnabled(), imdb: omdbEnabled() }} />;
+  return <WolfpackPicks features={{ ai: aiEnabled(), imdb: omdbEnabled() }} />;
 }

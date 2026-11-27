@@ -1,7 +1,108 @@
 @import "tailwindcss";
 
+/* Wolfpack Picks design tokens: a moonlit night with amber wolf-eye accents. */
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: var(--font-bricolage), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+
+  /* Night sky surfaces */
+  --color-night-950: #060a14;
+  --color-night-900: #0a1020;
+  --color-night-850: #0e1629;
+  --color-night-800: #131d34;
+  --color-night-700: #1c2945;
+  --color-night-600: #2a3a5e;
+  --color-night-500: #3d5080;
+
+  /* Moonlit text */
+  --color-mist-50: #f4f6fb;
+  --color-mist-100: #e6eaf4;
+  --color-mist-300: #b6c0d8;
+  --color-mist-400: #8b97b4;
+  --color-mist-500: #66728f;
+
+  /* Wolf-eye amber: primary actions, match scores */
+  --color-amber-glow-200: #ffe3ae;
+  --color-amber-glow-300: #ffd27f;
+  --color-amber-glow-400: #ffbd4a;
+  --color-amber-glow-500: #f5a524;
+  --color-amber-glow-600: #d9870b;
+
+  /* Frost blue: shared traits, secondary accents */
+  --color-frost-200: #d6e6ff;
+  --color-frost-300: #b0cdfb;
+  --color-frost-400: #84acf2;
+  --color-frost-500: #5c88d8;
+
+  --animate-twinkle: twinkle 4s ease-in-out infinite;
+  --animate-rise: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-paw: paw 1.8s ease-in-out infinite;
+
+  @keyframes twinkle {
+    0%,
+    100% {
+      opacity: 0.25;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes paw {
+    0%,
+    100% {
+      opacity: 0.15;
+      transform: scale(0.9);
+    }
+    40% {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+}
+
+:root {
+  color-scheme: dark;
+}
+
 body {
-  background: #09090b;
-  color: #f4f4f5;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--color-night-950);
+  color: var(--color-mist-100);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--color-amber-glow-400) 40%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-amber-glow-400);
+  outline-offset: 2px;
+}
+
+/* Text fields and selects show focus with their own border instead. */
+input:focus-visible,
+select:focus-visible {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

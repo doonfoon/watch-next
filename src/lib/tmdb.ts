@@ -36,6 +36,7 @@ export interface MovieSummary {
   title: string;
   release_date?: string;
   poster_path?: string | null;
+  backdrop_path?: string | null;
   overview?: string;
   vote_average?: number;
   vote_count?: number;
@@ -177,6 +178,9 @@ export const GENRES: Genre[] = [
   { id: 37, name: "Western" },
 ];
 
-export function posterUrl(path: string | null | undefined, size: "w92" | "w185" | "w342" = "w185"): string | null {
+export function posterUrl(
+  path: string | null | undefined,
+  size: "w92" | "w185" | "w342" | "w500" | "w780" = "w185",
+): string | null {
   return path ? `${IMAGE_BASE}/${size}${path}` : null;
 }

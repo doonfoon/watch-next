@@ -11,7 +11,7 @@ export async function GET(req: Request) {
       id: m.id,
       title: m.title,
       year: m.release_date ? m.release_date.slice(0, 4) : null,
-      poster: posterUrl(m.poster_path, "w92"),
+      poster: posterUrl(m.poster_path, "w342"),
     }));
     return NextResponse.json({ results });
   } catch (err) {
