@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { NightScene, PawPrint, WolfHead } from "./art";
-import { ArrowRightIcon, ShareIcon } from "./icons";
+import { ArrowRightIcon, DiceIcon, ShareIcon } from "./icons";
+import { randomPack, SAMPLE_PACKS, type SamplePack } from "./packs";
 import { MAX_PACK, MIN_PACK, Pack } from "./Pack";
 import { IMDB_OPTIONS, Refine, TMDB_OPTIONS } from "./Refine";
 import { EmptyTrail, LoadingTrail, MovieDrawer, ResultCard, ResultsSkeleton } from "./Results";
@@ -11,15 +12,6 @@ import { SearchBox } from "./SearchBox";
 import { Traits } from "./Traits";
 import { useWatchPrefs, WatchButton, WatchSettings } from "./WatchSettings";
 import type { Movie, Recommendation, RecommendResponse } from "./types";
-
-const SAMPLE_PACKS: { name: string; blurb: string; movies: [string, string][] }[] = [
-  { name: "Heist night", blurb: "Crews, plans, double-crosses", movies: [["Heat", "1995"], ["Reservoir Dogs", "1992"], ["Ocean's Eleven", "2001"]] },
-  { name: "Mind-benders", blurb: "Twisty, cerebral sci-fi", movies: [["Inception", "2010"], ["Memento", "2000"], ["Arrival", "2016"]] },
-  { name: "Cozy Ghibli", blurb: "Soft, magical, warm", movies: [["Spirited Away", "2001"], ["My Neighbor Totoro", "1988"], ["Howl's Moving Castle", "2004"]] },
-  { name: "Slow-burn dread", blurb: "Unease that builds", movies: [["The Shining", "1980"], ["Hereditary", "2018"], ["Get Out", "2017"]] },
-  { name: "Pure adrenaline", blurb: "Relentless action", movies: [["Mad Max: Fury Road", "2015"], ["John Wick", "2014"], ["The Raid", "2011"]] },
-  { name: "Late-night talkers", blurb: "Two people, one long night", movies: [["Before Sunrise", "1995"], ["Lost in Translation", "2003"], ["Her", "2013"]] },
-];
 
 const STEPS = [
   { title: "Build your pack", text: "Add 2–5 movies you're in the mood for. Three works best." },
@@ -47,6 +39,8 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
   const [huntedKey, setHuntedKey] = useState("");
   const [loading, setLoading] = useState(false);
   const [loadingPack, setLoadingPack] = useState<string | null>(null);
+  const [showAllPacks, setShowAllPacks] = useState(false);
+  const lastPack = useRef<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Recommendation | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -179,7 +173,8 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
     setTimeout(() => searchRef.current?.focus(), 300);
   }
 
-  async function trySamplePack(pack: (typeof SAMPLE_PACKS)[number]) {
+  async function trySamplePack(pack: SamplePack, { announce = false } = {}) {
+    lastPack.current = pack.name;
     setLoadingPack(pack.name);
     setError(null);
     try {
@@ -193,6 +188,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
         }),
       );
       const movies = found.filter((m): m is Movie => m !== null);
+      if (announce) showToast(`🎲 ${pack.name}: ${pack.blurb.toLowerCase()}`);
       setPicks(movies);
       setModifier("");
       setDisabled([]);
@@ -202,6 +198,10 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
     } finally {
       setLoadingPack(null);
     }
+  }
+
+  function shuffle() {
+    trySamplePack(randomPack(lastPack.current), { announce: true });
   }
 
   async function share() {
@@ -277,7 +277,22 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                 {picks.length}/{MAX_PACK}
               </span>
             </h2>
-            {picks.length === 1 && <p className="text-sm text-mist-400">Add one more to start hunting</p>}
+            <div className="flex items-center gap-3">
+              {picks.length === 1 && (
+                <p className="hidden text-sm text-mist-400 sm:block">Add one more to start hunting</p>
+              )}
+              <button
+                onClick={shuffle}
+                disabled={loadingPack !== null}
+                title="Load a random ready-made pack"
+                className="group inline-flex items-center gap-2 rounded-xl border border-white/10 px-3 py-1.5 text-sm text-mist-200 transition hover:border-amber-glow-400/50 hover:text-amber-glow-200 disabled:cursor-wait disabled:opacity-60"
+              >
+                <DiceIcon
+                  className={`h-4 w-4 transition duration-500 group-hover:rotate-180 ${loadingPack ? "animate-spin" : ""}`}
+                />
+                {loadingPack ? "Shuffling…" : "Random pack"}
+              </button>
+            </div>
           </div>
           <div className="max-w-4xl">
             <Pack picks={picks} onRemove={removePick} onAddClick={() => searchRef.current?.focus()} />
@@ -288,11 +303,21 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
         {picks.length === 0 && !data && (
           <>
             <section aria-labelledby="samples-title" className="mt-12">
-              <h2 id="samples-title" className="font-display text-xl font-semibold text-mist-50">
-                Not sure where to start? <span className="text-mist-400">Borrow a pack.</span>
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 id="samples-title" className="font-display text-xl font-semibold text-mist-50">
+                  Not sure where to start? <span className="text-mist-400">Borrow a pack.</span>
+                </h2>
+                <button
+                  onClick={shuffle}
+                  disabled={loadingPack !== null}
+                  className="group inline-flex items-center gap-2 rounded-xl bg-amber-glow-400/15 px-4 py-2 text-sm font-semibold text-amber-glow-200 ring-1 ring-amber-glow-400/40 transition hover:bg-amber-glow-400/25 disabled:cursor-wait"
+                >
+                  <DiceIcon className="h-4 w-4 transition duration-500 group-hover:rotate-180" />
+                  Surprise me
+                </button>
+              </div>
               <ul className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {SAMPLE_PACKS.map((p) => (
+                {(showAllPacks ? SAMPLE_PACKS : SAMPLE_PACKS.slice(0, 6)).map((p) => (
                   <li key={p.name}>
                     <button
                       onClick={() => trySamplePack(p)}
@@ -313,6 +338,12 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                   </li>
                 ))}
               </ul>
+              <button
+                onClick={() => setShowAllPacks((v) => !v)}
+                className="mt-4 text-sm text-mist-400 underline-offset-4 transition hover:text-mist-100 hover:underline"
+              >
+                {showAllPacks ? "Show fewer packs" : `Show all ${SAMPLE_PACKS.length} packs`}
+              </button>
             </section>
 
             <section aria-label="How it works" className="mt-12 grid gap-4 sm:grid-cols-3">

@@ -20,7 +20,8 @@ share that thread, not just ones similar to one of them.
 - **One-off searches:** nothing is saved; swap a movie out or start over any time. Click any
   result for details and **Add to pack** to keep exploring from it.
 - **Shareable hunts:** the URL captures your pack, tweaks and filters; "Share this hunt" copies it.
-- **Sample packs** (Heist night, Cozy Ghibli…) for a one-click first try.
+- **40 ready-made packs** (Heist night, Cozy Ghibli, Time loops…) plus **Surprise me** / **Random pack**
+  buttons that load a random one and start the hunt.
 
 Built with Next.js (App Router) + TypeScript + Tailwind, using data from [TMDB](https://www.themoviedb.org/).
 
