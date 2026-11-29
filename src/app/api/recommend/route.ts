@@ -42,6 +42,10 @@ export async function POST(req: Request) {
       modifier: typeof body.modifier === "string" ? body.modifier.slice(0, MAX_MODIFIER) : undefined,
       minImdb: rating(body.minImdb, 10),
       minTmdb: rating(body.minTmdb, 10),
+      exclude: Array.isArray(body.exclude)
+        ? body.exclude.filter((x): x is number => Number.isInteger(x) && x > 0).slice(0, 1000)
+        : undefined,
+      limit: typeof body.limit === "number" && Number.isInteger(body.limit) ? body.limit : undefined,
       region: typeof body.region === "string" && /^[A-Z]{2}$/.test(body.region) ? body.region : undefined,
       services: Array.isArray(body.services)
         ? body.services.filter((x): x is number => Number.isInteger(x) && x > 0).slice(0, 40)

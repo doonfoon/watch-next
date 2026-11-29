@@ -74,3 +74,10 @@ export const DiceIcon = (p: P) => (
     <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
   </svg>
 );
+export const EyeOffIcon = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M3 3l18 18" />
+    <path d="M10.6 5.1A10 10 0 0 1 12 5c5 0 9 4.5 10 7a13 13 0 0 1-2.6 3.8M6.6 6.6C4.3 8 2.7 10.2 2 12c1 2.5 5 7 10 7a9.6 9.6 0 0 0 5.4-1.6" />
+    <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+  </svg>
+);

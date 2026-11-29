@@ -16,6 +16,9 @@ share that thread, not just ones similar to one of them.
 - **Where to watch:** each result shows which services stream it in your country (TMDB, data by
   JustWatch). Pick your services once (saved on your device) and optionally show only what you can
   stream.
+- **Seen it:** hide a movie you've seen and the next match takes its spot. The list is saved on
+  your device and left out of every future hunt (with undo and a clear button).
+- **Must-haves:** tap a shared trait to require it, tap again to ignore it.
 - **Minimum IMDb / TMDB rating filters.** IMDb ratings come from OMDb. *(IMDb optional)*
 - **One-off searches:** nothing is saved; swap a movie out or start over any time. Click any
   result for details and **Add to pack** to keep exploring from it.

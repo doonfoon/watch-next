@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { PawPrint, WolfHead } from "./art";
-import { CheckIcon, ClockIcon, ExternalIcon, PlusIcon, SparkIcon, StarIcon, XIcon } from "./icons";
+import { CheckIcon, ClockIcon, ExternalIcon, EyeOffIcon, PlusIcon, SparkIcon, StarIcon, XIcon } from "./icons";
 import type { Recommendation, WatchProvider } from "./types";
 
 /** User's own services first, then by popularity. */
@@ -23,17 +23,19 @@ export function ResultCard({
   r,
   index,
   onOpen,
+  onSeen,
   myServices,
 }: {
   r: Recommendation;
   index: number;
   onOpen: () => void;
+  onSeen: () => void;
   myServices: number[];
 }) {
   const why = r.aiReason ?? r.reasons[0];
   const streams = sortMine(r.watch?.stream ?? [], myServices);
   return (
-    <li className="animate-rise" style={{ animationDelay: `${Math.min(index, 12) * 35}ms` }}>
+    <li className="group/card relative animate-rise" style={{ animationDelay: `${Math.min(index, 12) * 35}ms` }}>
       <button
         onClick={onOpen}
         className="group block w-full text-left"
@@ -96,6 +98,18 @@ export function ResultCard({
           )}
         </div>
       </button>
+      {/* Sits over the poster's bottom edge; a sibling of the card button so it can be its own button. */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 aspect-[2/3]">
+        <button
+          onClick={onSeen}
+          title="Seen it: hide this and show another"
+          aria-label={`Seen ${r.title}: hide it and show another`}
+          className="pointer-events-auto absolute bottom-2 right-2 inline-flex items-center gap-1.5 rounded-full bg-night-950/85 px-2.5 py-1 text-[11px] font-semibold text-mist-100 ring-1 ring-white/15 backdrop-blur transition hover:bg-night-950 hover:text-white focus:opacity-100 sm:opacity-0 sm:group-hover/card:opacity-100"
+        >
+          <EyeOffIcon className="h-3.5 w-3.5" />
+          Seen it
+        </button>
+      </div>
     </li>
   );
 }
@@ -165,10 +179,12 @@ export function MovieDrawer({
   packFull,
   myServices,
   region,
+  onSeen,
 }: {
   r: Recommendation;
   onClose: () => void;
   onAddToPack: () => void;
+  onSeen: () => void;
   inPack: boolean;
   packFull: boolean;
   myServices: number[];
@@ -238,6 +254,13 @@ export function MovieDrawer({
           {!inPack && !packFull && (
             <p className="mt-1.5 text-center text-xs text-mist-500">Adds it to your pack and finds more like the new mix.</p>
           )}
+          <button
+            onClick={onSeen}
+            className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-white/10 px-5 py-2.5 text-sm font-semibold text-mist-200 transition hover:border-white/25 hover:text-mist-50"
+          >
+            <EyeOffIcon className="h-4 w-4" />
+            Seen it: hide it and show another
+          </button>
 
           <div className="mt-5 flex flex-wrap gap-2 text-sm">
             <span className="rounded-full bg-amber-glow-400/15 px-3 py-1 font-semibold text-amber-glow-200 ring-1 ring-amber-glow-400/30">

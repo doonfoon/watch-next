@@ -47,6 +47,10 @@ export interface RecommendRequest {
   region?: string;
   /** Only keep movies streaming on these TMDB provider ids. */
   services?: number[];
+  /** TMDB ids to leave out, e.g. movies the viewer marked "seen it". */
+  exclude?: number[];
+  /** How many results to return (default 24, max 60). Extra ones refill spots the viewer clears. */
+  limit?: number;
 }
 
 export interface WatchProvider {
@@ -113,6 +117,7 @@ const MAX_KEYWORD_TRAITS = 8;
 const WRITING_JOBS = new Set(["Screenplay", "Writer", "Story", "Novel", "Author", "Characters"]);
 const TOP_CAST = 6;
 const RESULT_LIMIT = 24;
+const MAX_RESULT_LIMIT = 60;
 const RERANK_LIMIT = 30;
 const MIN_TMDB_VOTES = 50;
 /** Minimum common-thread score (0–1) for a result when the picks share something. */
@@ -189,6 +194,24 @@ const META_KEYWORDS = new Set([
   "live action remake",
   "3d",
   "imax",
+  // TMDB "how it made the viewer feel" tags that read oddly as themes ("robbery + excited").
+  "excited",
+  "amused",
+  "admiring",
+  "approving",
+  "appreciative",
+  "awestruck",
+  "celebratory",
+  "cheerful",
+  "compassionate",
+  "defiant",
+  "disgusted",
+  "empathetic",
+  "enthusiastic",
+  "exhilarated",
+  "frightened",
+  "joyous",
+  "sincere",
 ]);
 
 function findSharedTraits(seeds: MovieDetails[]): Trait[] {
@@ -573,7 +596,7 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
 
   // ---- 2. Gather candidates ---------------------------------------------
   type Candidate = { summary: MovieSummary; recHits: Set<string>; sourceHits: number };
-  const exclude = new Set([...req.movies, ...notLike.map((m) => m.id)]);
+  const exclude = new Set([...req.movies, ...notLike.map((m) => m.id), ...(req.exclude ?? [])]);
   const candidates = new Map<number, Candidate>();
   const add = (m: MovieSummary, recFrom?: string) => {
     if (exclude.has(m.id) || m.adult) return;
@@ -854,14 +877,15 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   const imdb = new Map<number, number | null>();
   const kept: Scored[] = [];
   const BATCH = 8;
-  for (let i = 0; i < scored.length && kept.length < RESULT_LIMIT; i += BATCH) {
+  const limit = Math.min(MAX_RESULT_LIMIT, Math.max(1, req.limit ?? RESULT_LIMIT));
+  for (let i = 0; i < scored.length && kept.length < limit; i += BATCH) {
     const batch = scored.slice(i, i + BATCH);
     if (wantImdb) {
       const ratings = await Promise.all(batch.map((s) => getImdbRating(s.details.imdb_id)));
       batch.forEach((s, j) => imdb.set(s.details.id, ratings[j]));
     }
     for (const s of batch) {
-      if (kept.length >= RESULT_LIMIT) break;
+      if (kept.length >= limit) break;
       if (wantImdb && req.minImdb) {
         const r = imdb.get(s.details.id);
         if (r === null || r === undefined || r < req.minImdb) {

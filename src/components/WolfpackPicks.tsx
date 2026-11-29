@@ -11,6 +11,7 @@ import { EmptyTrail, LoadingTrail, MovieDrawer, ResultCard, ResultsSkeleton } fr
 import { SearchBox } from "./SearchBox";
 import { Traits } from "./Traits";
 import { useWatchPrefs, WatchButton, WatchSettings } from "./WatchSettings";
+import { MAX_EXCLUDE, useSeen } from "./seen";
 import type { Movie, Recommendation, RecommendResponse } from "./types";
 
 const STEPS = [
@@ -31,6 +32,10 @@ interface HuntParams {
 
 const keyOf = (picks: Movie[]) => picks.map((p) => p.id).join(",");
 
+/** Results shown at once; the server sends a few extra to refill spots cleared with "Seen it". */
+const RESULTS_SHOWN = 24;
+const RESULTS_FETCHED = 36;
+
 export default function WolfpackPicks({ features }: { features: { ai: boolean; imdb: boolean } }) {
   const [picks, setPicks] = useState<Movie[]>([]);
   const [modifier, setModifier] = useState("");
@@ -48,7 +53,10 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
   const lastPack = useRef<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Recommendation | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; undo?: () => void } | null>(null);
+  const seenStore = useSeen();
+  const seenRef = useRef(seenStore.seen);
+  seenRef.current = seenStore.seen;
   const [watchPrefs, setWatchPrefs] = useWatchPrefs();
   const [watchOpen, setWatchOpen] = useState(false);
   // hunt() reads the latest prefs without needing to be recreated.
@@ -64,9 +72,10 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
   const ready = picks.length >= MIN_PACK;
   const stale = data !== null && keyOf(picks) !== huntedKey;
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((t) => (t === msg ? null : t)), 2600);
+  const showToast = useCallback((msg: string, undo?: () => void) => {
+    const t = { msg, undo };
+    setToast(t);
+    setTimeout(() => setToast((cur) => (cur === t ? null : cur)), undo ? 5000 : 2600);
   }, []);
 
   const hunt = useCallback(
@@ -86,6 +95,8 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
             movies: p.picks.map((m) => m.id),
             disabledTraits: p.disabled,
             requiredTraits: p.required ?? requiredRef.current,
+            exclude: seenRef.current.slice(-MAX_EXCLUDE).map((m) => m.id),
+            limit: RESULTS_FETCHED,
             modifier: p.modifier,
             minImdb: features.imdb ? p.minImdb : undefined,
             minTmdb: p.minTmdb,
@@ -230,6 +241,11 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
     trySamplePack(randomPack(lastPack.current), { announce: true });
   }
 
+  function markSeen(r: Recommendation) {
+    seenStore.add({ id: r.id, title: r.title });
+    showToast(`Hid ${r.title}`, () => seenStore.remove(r.id));
+  }
+
   async function share() {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -238,6 +254,9 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
       showToast("Couldn't copy. Copy the address bar instead.");
     }
   }
+
+  const seenIds = new Set(seenStore.seen.map((m) => m.id));
+  const visible = data ? data.results.filter((r) => !seenIds.has(r.id)).slice(0, RESULTS_SHOWN) : [];
 
   const huntLabel = loading ? "Hunting…" : stale || !data ? "Start the hunt" : "Hunt again";
 
@@ -446,7 +465,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                 <div className="flex flex-wrap items-end justify-between gap-3">
                   <div>
                     <h2 className="font-display text-3xl font-bold text-mist-50">
-                      {loading ? "On the trail…" : `Tracked down ${data?.results.length ?? 0}`}
+                      {loading ? "On the trail…" : `Tracked down ${visible.length}`}
                     </h2>
                     {data && !loading && (data.understood.length > 0 || data.notUnderstood.length > 0) && (
                       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-sm">
@@ -468,7 +487,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                       </p>
                     ))}
                   </div>
-                  {data && !loading && data.results.length > 0 && (
+                  {data && !loading && visible.length > 0 && (
                     <button
                       onClick={share}
                       className="inline-flex items-center gap-2 rounded-xl border border-white/10 px-3.5 py-2 text-sm text-mist-200 transition hover:border-white/25 hover:text-mist-50"
@@ -481,15 +500,51 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                 <div className={`mt-6 transition-opacity ${loading && data ? "opacity-40" : ""}`}>
                   {loading && <LoadingTrail />}
                   {loading && !data && <ResultsSkeleton />}
-                  {data && data.results.length === 0 && !loading && (
+                  {data && visible.length === 0 && !loading && (
                     <EmptyTrail hasFilters={Boolean(modifier.trim() || minImdb || minTmdb)} />
                   )}
-                  {data && data.results.length > 0 && (
+                  {data && visible.length > 0 && (
                     <ul className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 lg:grid-cols-4">
-                      {data.results.map((r, i) => (
-                        <ResultCard key={r.id} r={r} index={i} onOpen={() => setSelected(r)} myServices={watchPrefs.services} />
+                      {visible.map((r, i) => (
+                        <ResultCard
+                          key={r.id}
+                          r={r}
+                          index={i}
+                          onOpen={() => setSelected(r)}
+                          onSeen={() => markSeen(r)}
+                          myServices={watchPrefs.services}
+                        />
                       ))}
                     </ul>
+                  )}
+                  {data && !loading && (
+                    <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-5 text-sm text-mist-500">
+                      <span>
+                        {seenStore.seen.length
+                          ? `${seenStore.seen.length} movie${seenStore.seen.length === 1 ? "" : "s"} marked “seen it” on this device. They're left out of every hunt.`
+                          : "Seen one already? Tap “Seen it” on a poster to swap it for another."}
+                        {visible.length < RESULTS_SHOWN && data.results.length >= RESULTS_FETCHED && (
+                          <>
+                            {" "}
+                            <button onClick={startHunt} className="text-mist-300 underline-offset-4 hover:underline">
+                              Hunt again for more
+                            </button>
+                          </>
+                        )}
+                      </span>
+                      {seenStore.seen.length > 0 && (
+                        <button
+                          onClick={() => {
+                            const backup = seenStore.seen;
+                            seenStore.clear();
+                            showToast("Cleared your seen list", () => backup.forEach((m) => seenStore.add(m)));
+                          }}
+                          className="text-mist-400 underline-offset-4 hover:text-mist-100 hover:underline"
+                        >
+                          Clear list
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -546,6 +601,10 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
           inPack={picks.some((p) => p.id === selected.id)}
           myServices={watchPrefs.services}
           region={watchPrefs.region}
+          onSeen={() => {
+            markSeen(selected);
+            setSelected(null);
+          }}
           packFull={full}
           onAddToPack={() => {
             const movie = { id: selected.id, title: selected.title, year: selected.year, poster: selected.poster };
@@ -581,7 +640,18 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
           role="status"
           className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 animate-rise rounded-full border border-white/10 bg-night-800/95 px-4 py-2 text-sm text-mist-100 shadow-xl backdrop-blur sm:bottom-8"
         >
-          {toast}
+          {toast.msg}
+          {toast.undo && (
+            <button
+              onClick={() => {
+                toast.undo?.();
+                setToast(null);
+              }}
+              className="ml-3 font-semibold text-amber-glow-300 hover:text-amber-glow-200"
+            >
+              Undo
+            </button>
+          )}
         </div>
       )}
     </div>
