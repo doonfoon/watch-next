@@ -322,7 +322,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
     ],
     excludeTitles: () => (lb.data.hide ? lb.keys() : undefined),
     seenIds,
-    onSeen: markSeen,
+    rememberSeen: (r: Recommendation) => seenStore.add({ id: r.id, title: r.title }),
     onDetails: (r: Recommendation) => setSelected(r),
     onShare: async (text: string) => {
       try {
@@ -374,7 +374,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
             </h1>
             <p className="mt-4 max-w-xl text-base text-mist-300 sm:text-lg">
               {appMode === "swipe"
-                ? "No movies needed. Pick a genre, swipe to keep or pass, and we'll learn what you're after and name tonight's pick."
+                ? "No movies needed. Pick a genre and swipe: want it, nope, or seen it and loved it. We learn your taste, then pick something you haven't swiped."
                 : "Pick 2–5 movies you're in the mood for. We'll sniff out what they share and hunt down more like them."}
             </p>
             <div className="mt-6 sm:mt-8">

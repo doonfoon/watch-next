@@ -36,6 +36,9 @@ const ERA_CHOICES: { id: "" | "classic" | "8090" | "2000s" | "recent"; label: st
   { id: "recent", label: "Recent" },
 ];
 
+/** Fetch tailored picks after this many positive swipes. */
+const TAILOR_AT = [2, 5, 9];
+
 /** A little stack of cards that shuffles while a deck is being dealt. */
 function DealingStack({ label }: { label: string }) {
   return (
@@ -71,7 +74,8 @@ export interface SwipeContext {
   excludeIds: () => number[];
   excludeTitles: () => string[] | undefined;
   seenIds: Set<number>;
-  onSeen: (r: Recommendation) => void;
+  /** Add to the seen list quietly (no toast): used for "seen it, loved it" swipes. */
+  rememberSeen: (r: Recommendation) => void;
   onDetails: (r: Recommendation) => void;
   onShare: (text: string) => void;
   /** Where to watch + Letterboxd buttons, rendered by the page. */
@@ -88,6 +92,8 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
   const [loading, setLoading] = useState(false);
   const [tailoring, setTailoring] = useState(false);
   const [freshCount, setFreshCount] = useState(0);
+  const [freshIds, setFreshIds] = useState<Set<number>>(new Set());
+  const tailoredAt = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const reqId = useRef(0);
   const deckRef = useRef<Recommendation[]>([]);
@@ -120,7 +126,10 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
       const json = await res.json();
       if (id !== reqId.current) return;
       if (!res.ok) throw new Error(json.error ?? "Couldn't deal a deck");
-      setDeck(json.results);
+      // Filter seen films once, when the deck is dealt; nothing disappears mid-session.
+      setDeck((json.results as Recommendation[]).filter((r) => !ctx.seenIds.has(r.id)));
+      setFreshIds(new Set());
+      tailoredAt.current = 0;
       setNotes(json.notes ?? []);
       setSession((s) => s + 1);
     } catch (e) {
@@ -130,41 +139,47 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
     }
   }
 
+  /** Ask the recommender for films like these seeds, staying in the chosen genres. */
+  async function recommendFrom(seedIds: number[], excludeIds: number[], limit: number): Promise<Recommendation[]> {
+    const res = await fetch("/api/recommend", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        movies: seedIds.slice(0, 5),
+        requiredTraits: genres.map((g) => `genre:${g}`),
+        minImdb: ctx.imdbEnabled ? minImdb : undefined,
+        region: ctx.region,
+        services: ctx.services,
+        exclude: [...ctx.excludeIds(), ...excludeIds],
+        excludeTitles: ctx.excludeTitles(),
+        limit,
+      }),
+    });
+    const json = await res.json();
+    return res.ok ? (json.results ?? []) : [];
+  }
+
   /**
-   * After two keeps, use them as a mini-pack: ask the recommender for movies like them
-   * (still in the chosen genres) and slip those into the deck, boosted so they come up next.
+   * Every couple of positive swipes, use them as a mini-pack and slip films like them into the
+   * pool. The swipe queue decides when to show them, so nothing on screen changes.
    */
-  async function tailor(keptIds: number[]) {
-    if (keptIds.length < 2) return;
+  async function tailor(positiveIds: number[]) {
+    // A few well-timed fetches (each one costs TMDB and IMDb lookups), not one per swipe.
+    const due = TAILOR_AT.find((n) => positiveIds.length >= n && tailoredAt.current < n);
+    if (!due) return;
+    tailoredAt.current = due;
     setTailoring(true);
     try {
-      const res = await fetch("/api/recommend", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          movies: keptIds.slice(-5),
-          requiredTraits: genres.map((g) => `genre:${g}`),
-          minImdb: ctx.imdbEnabled ? minImdb : undefined,
-          region: ctx.region,
-          services: ctx.services,
-          exclude: [...ctx.excludeIds(), ...deckRef.current.map((r) => r.id)],
-          excludeTitles: ctx.excludeTitles(),
-          limit: 16,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) return;
-      const fresh: Recommendation[] = (json.results ?? []).map((r: Recommendation) => ({
-        ...r,
-        score: Math.min(100, r.score + 8),
-      }));
+      const fresh = await recommendFrom(positiveIds.slice(-5), deckRef.current.map((r) => r.id), 16);
       const have = new Set(deckRef.current.map((r) => r.id));
       const added = fresh.filter((r) => !have.has(r.id));
       if (added.length) {
         setDeck((d) => [...(d ?? []), ...added]);
+        setFreshIds((f) => new Set([...f, ...added.map((r) => r.id)]));
         setFreshCount(added.length);
         setTimeout(() => setFreshCount(0), 3500);
       }
+    } catch {
     } finally {
       setTailoring(false);
     }
@@ -179,7 +194,8 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
             What are you in the mood for?
           </h2>
           <p className="mt-1 text-sm text-mist-400">
-            Pick a genre (or two), then swipe. We learn from every keep and pass, and name tonight&apos;s pick.
+            Pick a genre (or two), then swipe: want it, nope, or seen it and loved it. We learn your taste as you go,
+            then pick something you haven&apos;t swiped.
           </p>
 
           <div className="mt-5 flex flex-wrap gap-2" role="group" aria-label="Genres">
@@ -270,7 +286,6 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
   }
 
   // ---- Swiping ------------------------------------------------------------------
-  const visible = deck.filter((r) => !ctx.seenIds.has(r.id));
   return (
     <section aria-label="Swipe hunt" className="animate-rise">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -284,12 +299,12 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
           {era && <span className="rounded-full bg-white/5 px-2.5 py-0.5 text-mist-200 ring-1 ring-white/10">{ERA_CHOICES.find((e) => e.id === era)!.label}</span>}
           {tailoring && (
             <span className="inline-flex animate-fade-in items-center gap-1.5 text-xs text-mist-400">
-              <span className="h-1.5 w-1.5 animate-ping rounded-full bg-amber-glow-400" /> Learning from your keeps…
+              <span className="h-1.5 w-1.5 animate-ping rounded-full bg-amber-glow-400" /> Learning from your swipes…
             </span>
           )}
           {!tailoring && freshCount > 0 && (
             <span className="animate-fade-in rounded-full bg-emerald-400/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/30">
-              🐺 Found {freshCount} more like your keeps
+              🐺 Found {freshCount} more for you
             </span>
           )}
         </div>
@@ -304,18 +319,20 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
       ))}
       {loading ? (
         <DealingStack label="Re-dealing with your new filter…" />
-      ) : visible.length ? (
+      ) : deck.length ? (
         <SwipeHunt
           key={session}
-          results={visible}
+          results={deck}
+          freshIds={freshIds}
           myServices={ctx.myServices}
-          onSeen={ctx.onSeen}
           onDetails={ctx.onDetails}
           onBrowse={() => setDeck(null)}
           browseLabel="Change genre"
           onShare={ctx.onShare}
-          showMatch={false}
-          onKeep={(_, keptIds) => tailor(keptIds)}
+          onPositive={tailor}
+          onLove={ctx.rememberSeen}
+          onSeenPick={ctx.rememberSeen}
+          fetchPicks={(seeds, exclude) => recommendFrom(seeds, exclude, 30)}
           imdb={
             ctx.imdbEnabled
               ? {

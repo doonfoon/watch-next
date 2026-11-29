@@ -81,6 +81,8 @@ export interface Recommendation {
   runtime: number | null;
   genres: string[];
   tmdbRating: number | null;
+  /** TMDB vote count: a rough "how well known is it" signal. */
+  votes: number;
   imdbRating: number | null;
   imdbUrl: string | null;
   letterboxdUrl: string;
@@ -518,6 +520,7 @@ export function buildCard(
     runtime: d.runtime || null,
     genres: d.genres.map((g) => g.name),
     tmdbRating: d.vote_count ? Math.round((d.vote_average ?? 0) * 10) / 10 : null,
+    votes: d.vote_count ?? 0,
     imdbRating: x.imdbRating,
     imdbUrl: d.imdb_id ? `https://www.imdb.com/title/${d.imdb_id}/` : null,
     letterboxdUrl: `https://letterboxd.com/tmdb/${d.id}/`,

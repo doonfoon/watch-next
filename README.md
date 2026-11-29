@@ -7,11 +7,15 @@ share that thread, not just ones similar to one of them.
 
 - **Two ways to find a movie** (chosen at the top of the page):
   - **Start from favorites:** pick 2–5 movies and get 24 matches (everything below).
-  - **Swipe hunt:** no movies needed. Pick a genre (or two) and an optional era, then swipe a
-    varied deck (acclaimed, popular and recent picks across decades). Every swipe re-ranks the
-    deck; after two keeps, they're used as a mini-pack to fetch tailored picks in that genre. A
-    round ends at 3 keeps (or 8 swipes with one keep, max 12) with "Tonight's kill" and
-    **Lock it in**. Pack night is listed as coming soon.
+  - **Swipe hunt:** no movies needed. Pick a genre (or two) and an optional era, then swipe:
+    → want to watch, ← nope, ↑ seen it & loved it, ↓ skip (plus undo). The "brain"
+    (`src/components/swipeBrain.ts`) separates taste from "seen it", opens with familiar films
+    that cover different styles, then shifts from exploring to exploiting a Rocchio-style taste
+    profile (IDF-weighted tags; diversity penalty so cards don't repeat). Tailored picks are fetched
+    after 2, 5 and 9 positives. A taste meter shows confidence; it finishes around 15 swipes
+    (max 30, or "Pick for me" any time after 6) and reveals **Tonight's pick**: a film you haven't
+    swiped, chosen from fresh candidates and nudged away from blockbusters if you've seen lots of
+    them. Not feeling it / Seen it / Keep swiping / Lock it in. Pack night is listed as coming soon.
 - **What they have in common:** shown as tags before the results. Switch off anything you don't
   care about ("ignore the era") and the results update.
 - **"Like these, but…":** "funnier", "under 2 hours", "not in English", "from the 80s",

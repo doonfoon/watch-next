@@ -2,26 +2,33 @@
 
 /* eslint-disable @next/next/no-img-element -- TMDB posters are already sized by the CDN */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PawPrint, WolfHead } from "./art";
-import { CheckIcon, EyeOffIcon, PlayIcon, ShareIcon, StarIcon, UndoIcon, XIcon } from "./icons";
+import { CheckIcon, PlayIcon, ShareIcon, StarIcon, UndoIcon, XIcon } from "./icons";
+import {
+  becauseOf,
+  buildIdf,
+  buildProfile,
+  chooseNext,
+  confidence,
+  MAX_SWIPES,
+  meterLabel,
+  MIN_SWIPES_AUTO,
+  MIN_SWIPES_TO_PICK,
+  POSITIVE,
+  predict,
+  rankPicks,
+  type Signal,
+  type Swipe,
+} from "./swipeBrain";
 import type { Recommendation } from "./types";
 
-// A round ends with a small shortlist: about three options is the sweet spot for choosing quickly.
-const TARGET_KEEPS = 3; // end as soon as you've kept this many
-const SOFT_LIMIT = 8; // …or after this many swipes if you've kept at least one
-const HARD_LIMIT = 12; // …and never go past this
 const SWIPE_THRESHOLD = 110;
 const FLY_MS = 300;
-const KEEP_WEIGHT = 1;
-const PASS_WEIGHT = -0.7;
 
-type Phase = "swipe" | "result" | "locked";
-type Fly = "left" | "right" | "up";
-interface Step {
-  id: number;
-  dir: "left" | "right";
-}
+type Phase = "swipe" | "picking" | "reveal" | "locked";
+type Fly = "left" | "right" | "up" | "down";
+const FLY_SIGNAL: Record<Fly, Signal> = { left: "nope", right: "want", up: "love", down: "skip" };
 
 function runtime(min: number | null) {
   if (!min) return null;
@@ -31,22 +38,6 @@ function runtime(min: number | null) {
 
 /** Same image for the peek card and the top card, so nothing reloads when a card moves up. */
 const big = (poster: string | null) => (poster ? poster.replace("/w342/", "/w500/") : null);
-
-/** Base match score, nudged by what the viewer kept or passed so far. */
-function adjusted(r: Recommendation, weights: Record<string, number>) {
-  const tags = r.tags ?? [];
-  if (!tags.length) return r.score;
-  const sum = tags.reduce((a, t) => a + (weights[t] ?? 0), 0);
-  return r.score + 10 * Math.max(-3, Math.min(3, sum / Math.sqrt(tags.length)));
-}
-
-function weightsFrom(history: Step[], byId: Map<number, Recommendation>) {
-  const w: Record<string, number> = {};
-  for (const s of history) {
-    for (const t of byId.get(s.id)?.tags ?? []) w[t] = (w[t] ?? 0) + (s.dir === "right" ? KEEP_WEIGHT : PASS_WEIGHT);
-  }
-  return w;
-}
 
 const buzz = () => {
   try {
@@ -61,42 +52,99 @@ const BURST = Array.from({ length: 10 }, (_, i) => {
   return { bx: `${Math.cos(angle) * dist}px`, by: `${Math.sin(angle) * dist}px`, br: `${(i % 2 ? 1 : -1) * (30 + i * 9)}deg`, delay: `${(i % 4) * 40}ms` };
 });
 
+const STAMP: Record<Signal, { text: string; cls: string } | null> = {
+  want: { text: "Want", cls: "left-6 -rotate-12 border-emerald-400 text-emerald-300" },
+  nope: { text: "Nope", cls: "right-6 rotate-12 border-red-400 text-red-300" },
+  love: { text: "Loved it", cls: "left-1/2 -translate-x-1/2 border-amber-glow-400 text-amber-glow-300" },
+  skip: null,
+};
+
 export function SwipeHunt({
   results,
+  freshIds,
   myServices,
-  onSeen,
   onDetails,
   onBrowse,
   onShare,
   imdb,
-  onKeep,
-  showMatch = true,
-  browseLabel = "Browse all matches",
+  onPositive,
+  onLove,
+  onSeenPick,
+  fetchPicks,
+  browseLabel = "Change genre",
 }: {
+  /** The pool to swipe through. May grow while swiping (tailored picks). */
   results: Recommendation[];
-  /** Called after each keep with every kept id so far (used to fetch tailored cards). */
-  onKeep?: (r: Recommendation, keptIds: number[]) => void;
-  /** Hide the % match badge (it means little before the viewer has kept anything). */
-  showMatch?: boolean;
-  browseLabel?: string;
+  /** Ids added from tailored picks; they get a small boost once the profile is trusted. */
+  freshIds: Set<number>;
   myServices: number[];
-  /** Min IMDb rating control, shown in the swipe header when IMDb ratings are available. */
-  imdb?: { value: number; options: number[]; onChange: (v: number) => void };
-  onSeen: (r: Recommendation) => void;
   onDetails: (r: Recommendation) => void;
   onBrowse: () => void;
   onShare: (text: string) => void;
+  imdb?: { value: number; options: number[]; onChange: (v: number) => void };
+  /** After each positive swipe, with every positive id so far (used to fetch tailored cards). */
+  onPositive?: (positiveIds: number[]) => void;
+  /** "Seen it & loved it": remember as seen so it's left out of future hunts. */
+  onLove?: (r: Recommendation) => void;
+  /** "Seen it" on the reveal screen. */
+  onSeenPick?: (r: Recommendation) => void;
+  /** Fresh, unswiped candidates for the final pick, from the viewer's strongest positives. */
+  fetchPicks: (seedIds: number[], excludeIds: number[]) => Promise<Recommendation[]>;
+  browseLabel?: string;
 }) {
-  const [history, setHistory] = useState<Step[]>([]); // every keep/pass, in order
-  const [roundStart, setRoundStart] = useState(0); // index into `history` where this round began
+  const [history, setHistory] = useState<Swipe[]>([]);
+  const [currentId, setCurrentId] = useState<number | null>(null);
+  const [nextId, setNextId] = useState<number | null>(null);
+  const [shownIds, setShownIds] = useState<number[]>([]);
   const [phase, setPhase] = useState<Phase>("swipe");
-  const [pickId, setPickId] = useState<number | null>(null);
+  const [picks, setPicks] = useState<Recommendation[]>([]);
+  const [pickIdx, setPickIdx] = useState(0);
+  const [customPick, setCustomPick] = useState<Recommendation | null>(null);
+  const [resumeAt, setResumeAt] = useState(0); // after "Keep swiping", don't auto-finish straight away
   const [dx, setDx] = useState(0);
+  const [dy, setDy] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [flying, setFlying] = useState<Fly | null>(null);
-  const [keepPulse, setKeepPulse] = useState(0);
-  const drag = useRef<{ x: number } | null>(null);
+  const [pulse, setPulse] = useState(0);
+  const drag = useRef<{ x: number; y: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+
+  const byId = useMemo(() => new Map(results.map((r) => [r.id, r])), [results]);
+  const idf = useMemo(() => buildIdf(results), [results]);
+  const profile = useMemo(() => buildProfile(history, byId, idf), [history, byId, idf]);
+  const decided = useMemo(() => new Set(history.map((s) => s.id)), [history]);
+  const conf = confidence(history);
+  const positives = history.filter((s) => POSITIVE.includes(s.signal));
+  const wants = history.filter((s) => s.signal === "want").map((s) => byId.get(s.id)).filter((r): r is Recommendation => Boolean(r));
+  const current = currentId !== null ? byId.get(currentId) : undefined;
+  const next = nextId !== null ? byId.get(nextId) : undefined;
+
+  const pickNext = useCallback(
+    (exclude: Set<number>, hist: Swipe[], shown: number[]) =>
+      chooseNext(results, {
+        exclude,
+        history: hist,
+        shown: shown.map((id) => byId.get(id)).filter((r): r is Recommendation => Boolean(r)),
+        profile: buildProfile(hist, byId, idf),
+        idf,
+        freshIds,
+      }),
+    [results, byId, idf, freshIds],
+  );
+
+  // Deal the first two cards once. After that the queue is locked: the card on screen and the one
+  // peeking behind it never change underneath you; re-ranking only affects the cards after them.
+  useEffect(() => {
+    if (currentId !== null || !results.length) return;
+    const first = pickNext(new Set(), [], []);
+    if (!first) return;
+    const second = pickNext(new Set([first.id]), [], [first.id]);
+    setCurrentId(first.id);
+    setNextId(second?.id ?? null);
+    setShownIds([first.id]);
+    // Only when the deck first arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [results.length > 0]);
 
   // A new deck: bring the card and its buttons into view (matters most on phones).
   useEffect(() => {
@@ -104,125 +152,134 @@ export function SwipeHunt({
     return () => clearTimeout(t);
   }, []);
 
-  const byId = useMemo(() => new Map(results.map((r) => [r.id, r])), [results]);
-  const weights = useMemo(() => weightsFrom(history, byId), [history, byId]);
-  const decided = useMemo(() => new Set(history.map((s) => s.id)), [history]);
-  const kept = history.filter((s) => s.dir === "right").map((s) => s.id);
-  const remaining = useMemo(
-    () =>
-      results
-        .filter((r) => !decided.has(r.id))
-        .map((r) => ({ r, s: adjusted(r, weights) }))
-        .sort((a, b) => b.s - a.s)
-        .map((x) => x.r),
-    [results, decided, weights],
-  );
-  const current = remaining[0];
-  const next = remaining[1];
-  const roundSteps = history.slice(roundStart);
-  const swipesThisRound = roundSteps.length;
-  const keptThisRound = roundSteps.filter((s) => s.dir === "right").length;
-  const keptMovies = kept.map((id) => byId.get(id)).filter((r): r is Recommendation => Boolean(r));
-  const rankedKeeps = [...keptMovies].sort((a, b) => adjusted(b, weights) - adjusted(a, weights));
-  const pick = (pickId !== null ? byId.get(pickId) : undefined) ?? rankedKeeps[0];
-
-  // Load the next few posters ahead of time so cards never flash in empty.
+  // Load the next posters ahead of time so cards never flash in empty.
   useEffect(() => {
-    for (const r of remaining.slice(0, 4)) {
-      const src = big(r.poster);
+    for (const r of [current, next]) {
+      const src = r && big(r.poster);
       if (src) new Image().src = src;
     }
-  }, [remaining]);
+  }, [current, next]);
 
-  // End the round once there's a shortlist, when it stops paying off, or when the deck runs out.
+  const finish = useCallback(async () => {
+    setPhase("picking");
+    const swiped = [...decided];
+    // Seeds: the positives most central to your taste.
+    const seeds = [...positives]
+      .map((s) => byId.get(s.id))
+      .filter((r): r is Recommendation => Boolean(r))
+      .sort((a, b) => predict(b, profile, idf) - predict(a, profile, idf))
+      .slice(0, 5)
+      .map((r) => r.id);
+    let fresh: Recommendation[] = [];
+    try {
+      if (seeds.length >= 2) fresh = await fetchPicks(seeds, swiped);
+    } catch {}
+    const leftovers = results.filter((r) => !decided.has(r.id));
+    const pool = [...fresh, ...leftovers.filter((r) => !fresh.some((f) => f.id === r.id))];
+    const ranked = rankPicks(pool, { profile, idf, history, byId });
+    setPicks(ranked);
+    setPickIdx(0);
+    setCustomPick(null);
+    setTimeout(() => setPhase("reveal"), 500);
+  }, [decided, positives, byId, profile, idf, fetchPicks, results, history]);
+
+  // Finish on our own once we're confident (and you've swiped enough), or at the cap.
   useEffect(() => {
     if (phase !== "swipe" || flying) return;
-    const done =
-      keptThisRound >= TARGET_KEEPS ||
-      (swipesThisRound >= SOFT_LIMIT && keptThisRound >= 1) ||
-      swipesThisRound >= HARD_LIMIT ||
-      (!current && history.length > 0);
-    if (done) {
-      const t = setTimeout(() => setPhase("result"), 120);
-      return () => clearTimeout(t);
-    }
-  }, [phase, flying, swipesThisRound, keptThisRound, current, history.length]);
+    const n = history.length;
+    const outOfCards = !current && n > 0;
+    const confident = n >= Math.max(MIN_SWIPES_AUTO, resumeAt + MIN_SWIPES_TO_PICK) && conf >= 1;
+    const capped = n >= Math.max(MAX_SWIPES, resumeAt + MIN_SWIPES_TO_PICK);
+    if (outOfCards || confident || capped) finish();
+  }, [phase, flying, history.length, current, conf, resumeAt, finish]);
 
   function decide(dir: Fly) {
     if (!current || flying || phase !== "swipe") return;
     const r = current;
+    const signal = FLY_SIGNAL[dir];
     buzz();
-    if (dir === "right") setKeepPulse((k) => k + 1);
+    setPulse((p) => p + 1);
     setFlying(dir);
     setTimeout(() => {
-      if (dir === "up") {
-        onSeen(r); // the page drops it from the deck; it doesn't count as a swipe
-      } else {
-        setHistory((h) => [...h, { id: r.id, dir }]);
-        if (dir === "right") onKeep?.(r, [...kept, r.id]);
-      }
+      const hist = [...history, { id: r.id, signal }];
+      const shown = [...shownIds, ...(nextId !== null ? [nextId] : [])];
+      const exclude = new Set([...hist.map((s) => s.id), ...(nextId !== null ? [nextId] : [])]);
+      const after = pickNext(exclude, hist, shown);
+      setHistory(hist);
+      setCurrentId(nextId);
+      setNextId(after?.id ?? null);
+      setShownIds(shown);
+      if (signal === "love") onLove?.(r);
+      if (POSITIVE.includes(signal)) onPositive?.(hist.filter((s) => POSITIVE.includes(s.signal)).map((s) => s.id));
       setFlying(null);
       setDx(0);
+      setDy(0);
     }, FLY_MS);
   }
 
   function undo() {
-    if (flying || history.length <= roundStart) return;
-    setHistory((h) => h.slice(0, -1));
+    if (flying || !history.length) return;
+    const last = history[history.length - 1];
+    setHistory(history.slice(0, -1));
+    setNextId(currentId);
+    setCurrentId(last.id);
   }
 
-  function newRound() {
-    setRoundStart(history.length);
-    setPickId(null);
-    setPhase("swipe");
-  }
-
-  // Keyboard: ← pass, → keep, Backspace undo.
+  // Keyboard: ← nope, → want, ↑ loved it, ↓ skip, Backspace undo.
   useEffect(() => {
     if (phase !== "swipe") return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest("input, textarea, select, [role=dialog]")) return;
-      if (e.key === "ArrowLeft") decide("left");
-      if (e.key === "ArrowRight") decide("right");
+      const map: Record<string, Fly> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
+      if (map[e.key]) {
+        e.preventDefault();
+        decide(map[e.key]);
+      }
       if (e.key === "Backspace") undo();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  // ---- Result: Tonight's kill ---------------------------------------------
-  if (phase !== "swipe") {
+  // ---- Picking --------------------------------------------------------------
+  if (phase === "picking") {
+    return (
+      <div className="flex flex-col items-center gap-4 py-16" role="status" aria-live="polite">
+        <WolfHead className="h-16 w-16 animate-pulse" />
+        <p className="font-display text-xl text-mist-100">Sniffing out tonight&apos;s pick…</p>
+        <p className="text-sm text-mist-500">Matching {history.length} swipes against fresh films you haven&apos;t swiped.</p>
+      </div>
+    );
+  }
+
+  // ---- Reveal / locked ----------------------------------------------------------
+  if (phase === "reveal" || phase === "locked") {
+    const pick = customPick ?? picks[pickIdx];
     if (!pick) {
       return (
         <div className="mx-auto max-w-md animate-rise rounded-3xl border border-white/[0.07] bg-night-850/70 p-8 text-center">
           <WolfHead className="mx-auto h-14 w-14 opacity-80" />
           <h3 className="mt-3 font-display text-2xl font-semibold text-mist-50">The trail went cold</h3>
-          <p className="mt-2 text-sm text-mist-400">You passed on everything this round. Want another go?</p>
-          <div className="mt-6 flex flex-wrap justify-center gap-3">
-            {current && (
-              <button
-                onClick={newRound}
-                className="rounded-xl bg-amber-glow-400 px-5 py-2.5 font-semibold text-night-950 transition hover:bg-amber-glow-300 active:scale-95"
-              >
-                Swipe again
-              </button>
-            )}
-            <button
-              onClick={onBrowse}
-              className="rounded-xl border border-white/10 px-5 py-2.5 text-mist-200 transition hover:border-white/25 active:scale-95"
-            >
-              {browseLabel}
-            </button>
-          </div>
+          <p className="mt-2 text-sm text-mist-400">We ran out of fresh picks for this genre. Try another, or loosen your filters.</p>
+          <button onClick={onBrowse} className="mt-6 rounded-xl bg-amber-glow-400 px-5 py-2.5 font-semibold text-night-950 active:scale-95">
+            {browseLabel}
+          </button>
         </div>
       );
     }
     const locked = phase === "locked";
     const streams = pick.watch?.stream ?? [];
+    const because = becauseOf(pick, history, byId);
+    const alternates = picks.slice(pickIdx + 1).filter((r) => r.id !== pick.id).slice(0, 4);
+    const wantList = wants.filter((r) => r.id !== pick.id);
+    const nextPick = () => {
+      setCustomPick(null);
+      setPickIdx((i) => i + 1);
+    };
+
     return (
       <div className="mx-auto max-w-3xl animate-rise">
         <div className="relative rounded-3xl border border-amber-glow-400/25 bg-gradient-to-b from-night-800 to-night-900 p-6 sm:p-8">
-          {/* Only the glow is clipped, so the lock-in paw burst can fly past the card's edges. */}
           <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-3xl">
             <div
               className={`absolute -right-24 -top-24 h-72 w-72 rounded-full bg-amber-glow-400/10 blur-3xl transition-opacity duration-700 ${
@@ -256,42 +313,68 @@ export function SwipeHunt({
                 </div>
               )}
             </div>
-            <div className="min-w-0 flex-1 text-center sm:text-left">
-              <p
-                key={String(locked)}
-                className="flex animate-fade-in items-center justify-center gap-2 text-sm font-semibold uppercase tracking-[0.2em] text-amber-glow-400 sm:justify-start"
-              >
-                <WolfHead className="h-5 w-5" /> {locked ? "Locked in. Enjoy the hunt." : "Tonight's kill"}
+            <div key={pick.id} className="min-w-0 flex-1 animate-fade-in text-center sm:text-left">
+              <p className="flex items-center justify-center gap-2 text-sm font-semibold uppercase tracking-[0.2em] text-amber-glow-400 sm:justify-start">
+                <WolfHead className="h-5 w-5" /> {locked ? "Locked in. Enjoy the hunt." : "Tonight's pick"}
               </p>
               <h3 className="mt-2 font-display text-3xl font-bold leading-tight text-mist-50 sm:text-4xl">{pick.title}</h3>
               <p className="mt-1 text-sm text-mist-400">
                 {[pick.year, runtime(pick.runtime), pick.genres.slice(0, 3).join(", ")].filter(Boolean).join(" · ")}
+                {pick.imdbRating !== null && (
+                  <>
+                    {" · "}
+                    <StarIcon className="inline h-3 w-3 text-amber-glow-400" /> IMDb {pick.imdbRating.toFixed(1)}
+                  </>
+                )}
               </p>
-              {pick.reasons[0] && <p className="mt-3 text-sm text-mist-200">{pick.reasons[0]}</p>}
-              {locked && pick.overview && (
-                <p className="mt-3 line-clamp-4 animate-fade-in text-sm leading-relaxed text-mist-300">{pick.overview}</p>
+              {because && <p className="mt-3 text-sm font-semibold text-amber-glow-200">{because}</p>}
+              {pick.reasons[0] && <p className="mt-1 text-sm text-mist-300">{pick.reasons[0]}</p>}
+              {pick.overview && (
+                <p className={`mt-3 text-sm leading-relaxed text-mist-300 ${locked ? "line-clamp-5" : "line-clamp-3"}`}>{pick.overview}</p>
               )}
 
               {!locked ? (
-                <div className="mt-6 flex flex-wrap justify-center gap-3 sm:justify-start">
+                <>
+                  <div className="mt-6 flex flex-wrap justify-center gap-2 sm:justify-start">
+                    <button
+                      onClick={() => {
+                        buzz();
+                        setPhase("locked");
+                      }}
+                      className="inline-flex items-center gap-2 rounded-2xl bg-amber-glow-400 px-6 py-3 font-display text-lg font-semibold text-night-950 shadow-lg shadow-amber-glow-500/20 transition hover:-translate-y-0.5 hover:bg-amber-glow-300 active:translate-y-0 active:scale-95"
+                    >
+                      <CheckIcon className="h-5 w-5" /> Lock it in
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (!customPick) setHistory((h) => [...h, { id: pick.id, signal: "nope" }]);
+                        nextPick();
+                      }}
+                      className="rounded-2xl border border-white/10 px-4 py-3 text-mist-200 transition hover:border-white/25 active:scale-95"
+                    >
+                      Not feeling it
+                    </button>
+                    <button
+                      onClick={() => {
+                        onSeenPick?.(pick);
+                        nextPick();
+                      }}
+                      className="rounded-2xl border border-white/10 px-4 py-3 text-mist-200 transition hover:border-white/25 active:scale-95"
+                    >
+                      Seen it
+                    </button>
+                  </div>
                   <button
                     onClick={() => {
-                      buzz();
-                      setPhase("locked");
+                      setResumeAt(history.length);
+                      setPhase("swipe");
                     }}
-                    className="inline-flex items-center gap-2 rounded-2xl bg-amber-glow-400 px-6 py-3 font-display text-lg font-semibold text-night-950 shadow-lg shadow-amber-glow-500/20 transition hover:-translate-y-0.5 hover:bg-amber-glow-300 active:translate-y-0 active:scale-95"
+                    disabled={!current}
+                    className="mt-3 text-sm text-mist-400 underline-offset-4 hover:text-mist-100 hover:underline disabled:opacity-40"
                   >
-                    <CheckIcon className="h-5 w-5" /> Lock it in
+                    Keep swiping to sharpen it
                   </button>
-                  {current && (
-                    <button
-                      onClick={newRound}
-                      className="rounded-2xl border border-white/10 px-5 py-3 text-mist-200 transition hover:border-white/25 active:scale-95"
-                    >
-                      Swipe again
-                    </button>
-                  )}
-                </div>
+                </>
               ) : (
                 <div className="animate-fade-in">
                   {streams.length > 0 ? (
@@ -326,7 +409,7 @@ export function SwipeHunt({
                       </a>
                     )}
                     <button
-                      onClick={() => onShare(`Tonight's kill on Wolfpack Picks: ${pick.title}${pick.year ? ` (${pick.year})` : ""}`)}
+                      onClick={() => onShare(`Tonight's pick on Wolfpack Picks: ${pick.title}${pick.year ? ` (${pick.year})` : ""}`)}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 px-4 py-2.5 text-mist-200 transition hover:border-white/25 active:scale-95"
                     >
                       <ShareIcon className="h-4 w-4" /> Share
@@ -337,11 +420,9 @@ export function SwipeHunt({
                     >
                       Details
                     </button>
-                    {current && (
-                      <button onClick={newRound} className="rounded-xl px-4 py-2.5 text-mist-400 transition hover:text-mist-100">
-                        Swipe again
-                      </button>
-                    )}
+                    <button onClick={() => setPhase("reveal")} className="rounded-xl px-4 py-2.5 text-mist-400 transition hover:text-mist-100">
+                      Change my mind
+                    </button>
                   </div>
                 </div>
               )}
@@ -349,35 +430,14 @@ export function SwipeHunt({
           </div>
         </div>
 
-        {rankedKeeps.length > 1 && (
-          <div className="mt-6 animate-fade-in" style={{ animationDelay: "250ms" }}>
-            <h4 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-mist-500">
-              Also kept {locked ? "" : "· tap to make it tonight's pick"}
-            </h4>
-            <ul className="mt-3 flex gap-3 overflow-x-auto pb-2">
-              {rankedKeeps
-                .filter((r) => r.id !== pick.id)
-                .map((r) => (
-                  <li key={r.id} className="w-24 flex-none">
-                    <button onClick={() => (locked ? onDetails(r) : setPickId(r.id))} className="group block w-full text-left">
-                      {r.poster ? (
-                        <img
-                          src={r.poster}
-                          alt=""
-                          className="aspect-[2/3] w-full rounded-xl object-cover ring-1 ring-white/10 transition group-hover:-translate-y-0.5 group-hover:ring-amber-glow-400/50"
-                        />
-                      ) : (
-                        <div className="aspect-[2/3] w-full rounded-xl bg-night-700" />
-                      )}
-                      <span className="mt-1.5 line-clamp-2 block text-xs text-mist-300">{r.title}</span>
-                    </button>
-                  </li>
-                ))}
-            </ul>
+        {!locked && (alternates.length > 0 || wantList.length > 0) && (
+          <div className="mt-6 grid animate-fade-in gap-6 sm:grid-cols-2" style={{ animationDelay: "250ms" }}>
+            {alternates.length > 0 && <PickRow title="Also on the trail" items={alternates} onPick={(r) => setCustomPick(r)} />}
+            {wantList.length > 0 && <PickRow title="You wanted to watch" items={wantList} onPick={(r) => setCustomPick(r)} />}
           </div>
         )}
-        <p className="mt-6 text-center text-sm text-mist-500">
-          <button onClick={onBrowse} className="text-mist-300 underline-offset-4 hover:underline">
+        <p className="mt-6 text-center text-sm">
+          <button onClick={onBrowse} className="text-mist-400 underline-offset-4 hover:text-mist-100 hover:underline">
             {browseLabel}
           </button>
         </p>
@@ -388,67 +448,111 @@ export function SwipeHunt({
   // ---- Swiping ----------------------------------------------------------------
   if (!current) {
     return (
-      <p className="text-center text-mist-400">
-        No movies left to swipe.{" "}
-        <button onClick={onBrowse} className="text-mist-200 underline-offset-4 hover:underline">
-          {browseLabel}
-        </button>
-      </p>
+      <div className="flex flex-col items-center gap-3 py-16 text-mist-400">
+        <PawPrint className="h-8 w-8 animate-paw text-amber-glow-400" />
+        Dealing…
+      </div>
     );
   }
 
-  const offset = flying === "right" ? 720 : flying === "left" ? -720 : dx;
-  const rotation = flying === "up" ? 0 : offset / 16;
-  const lift = flying === "up" ? -140 : 0;
-  // While a card flies off, the one behind grows to full size so it can take over without a jump.
-  const progress = flying ? 1 : Math.min(1, Math.abs(offset) / SWIPE_THRESHOLD);
-  const intent = flying === "up" ? "seen" : offset > 30 ? "keep" : offset < -30 ? "pass" : null;
+  const fx = flying === "right" ? 720 : flying === "left" ? -720 : flying ? 0 : dx;
+  const fy = flying === "up" ? -720 : flying === "down" ? 220 : flying ? 0 : dy;
+  const rotation = flying === "up" || flying === "down" ? 0 : fx / 16;
+  const dragSignal: Signal | null = flying
+    ? FLY_SIGNAL[flying]
+    : -dy > Math.abs(dx) && -dy > 30
+      ? "love"
+      : dx > 30
+        ? "want"
+        : dx < -30
+          ? "nope"
+          : null;
+  const progress = flying ? 1 : Math.min(1, Math.max(Math.abs(dx), -dy) / SWIPE_THRESHOLD);
+  const stamp = dragSignal ? STAMP[dragSignal] : null;
+  const wash = dragSignal === "want" ? "bg-emerald-400" : dragSignal === "nope" ? "bg-red-500" : dragSignal === "love" ? "bg-amber-glow-400" : "bg-transparent";
   const streams = current.watch?.stream ?? [];
-  const canUndo = history.length > roundStart && !flying;
+  const canPick = history.length >= MIN_SWIPES_TO_PICK && positives.length >= 2;
+
+  const ctrl = "flex items-center justify-center rounded-full bg-night-850 shadow-lg transition hover:scale-105 active:scale-90";
+  const buttons = [
+    { key: "undo", label: "Undo", el: <UndoIcon className="h-5 w-5" />, cls: "h-11 w-11 border border-white/15 text-mist-300", on: undo, disabled: !history.length || Boolean(flying) },
+    { key: "nope", label: "Nope", el: <XIcon className="h-7 w-7" />, cls: "h-16 w-16 border-2 border-red-400/50 text-red-300 hover:border-red-400 hover:bg-red-400/10", on: () => decide("left") },
+    {
+      key: "love",
+      label: "Seen it, loved it",
+      el: <StarIcon className="h-6 w-6" />,
+      cls: "h-[3.25rem] w-[3.25rem] border-2 border-amber-glow-400/50 text-amber-glow-300 hover:border-amber-glow-400 hover:bg-amber-glow-400/10",
+      on: () => decide("up"),
+    },
+    {
+      key: "want",
+      label: "Want to watch",
+      el: (
+        <svg key={pulse} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={`h-7 w-7 ${pulse ? "animate-pop" : ""}`}>
+          <path d="M12 21s-7.5-4.6-9.5-9.4C1.2 8.4 3.3 5 6.7 5c2 0 3.4 1.1 4.3 2.4h2C13.9 6.1 15.3 5 17.3 5c3.4 0 5.5 3.4 4.2 6.6C19.5 16.4 12 21 12 21z" />
+        </svg>
+      ),
+      cls: "h-16 w-16 border-2 border-emerald-400/50 text-emerald-300 hover:border-emerald-400 hover:bg-emerald-400/10",
+      on: () => decide("right"),
+    },
+    { key: "skip", label: "No opinion", el: <span className="text-xs font-bold">Skip</span>, cls: "h-11 w-11 border border-white/15 text-mist-300", on: () => decide("down") },
+  ];
 
   return (
     <div ref={rootRef} className="mx-auto flex max-w-md scroll-mt-4 animate-rise flex-col items-center">
-      {/* Progress + IMDb bar */}
-      <div className="mb-4 flex w-full items-center justify-between gap-3 text-sm text-mist-400">
-        <span className="flex items-center gap-3">
-          <span title={`Ends at ${TARGET_KEEPS} keeps, or after ${SOFT_LIMIT} swipes once you've kept one`}>
-            Swipe <span className="font-semibold tabular-nums text-mist-100">{swipesThisRound + 1}</span>
+      {/* Taste meter */}
+      <div className="mb-4 w-full">
+        <div className="flex items-center justify-between gap-3 text-sm">
+          <span className="flex items-center gap-2">
+            <span className="font-semibold text-mist-100">{meterLabel(conf)}</span>
+            <span className="text-xs tabular-nums text-mist-500">{history.length} swipes</span>
           </span>
-          {imdb && (
-            <label className="inline-flex items-center gap-1.5 rounded-full border border-white/10 py-0.5 pl-2 pr-1 text-xs transition hover:border-white/25">
-              <StarIcon className="h-3 w-3 text-amber-glow-400" />
-              <span>IMDb</span>
-              <select
-                value={imdb.value}
-                onChange={(e) => imdb.onChange(Number(e.target.value))}
-                aria-label="Minimum IMDb rating"
-                className="appearance-none bg-transparent pr-1 font-semibold text-mist-100 outline-none"
+          <span className="flex items-center gap-2">
+            {imdb && (
+              <label className="inline-flex items-center gap-1.5 rounded-full border border-white/10 py-0.5 pl-2 pr-1 text-xs text-mist-400 transition hover:border-white/25">
+                <StarIcon className="h-3 w-3 text-amber-glow-400" />
+                <span>IMDb</span>
+                <select
+                  value={imdb.value}
+                  onChange={(e) => imdb.onChange(Number(e.target.value))}
+                  aria-label="Minimum IMDb rating"
+                  className="appearance-none bg-transparent pr-1 font-semibold text-mist-100 outline-none"
+                >
+                  {imdb.options.map((v) => (
+                    <option key={v} value={v} className="bg-night-900">
+                      {v ? `${v}+` : "Any"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {canPick && (
+              <button
+                onClick={finish}
+                className="animate-fade-in rounded-full bg-amber-glow-400 px-3 py-1 text-xs font-bold text-night-950 transition hover:bg-amber-glow-300 active:scale-95"
               >
-                {imdb.options.map((v) => (
-                  <option key={v} value={v} className="bg-night-900">
-                    {v ? `${v}+` : "Any"}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-        </span>
-        <span className="flex items-center gap-1.5" aria-label={`${keptThisRound} of ${TARGET_KEEPS} keeps`}>
-          <span className="text-xs">Keeps</span>
-          {Array.from({ length: TARGET_KEEPS }, (_, i) => {
-            const filled = i < keptThisRound;
-            return (
-              <PawPrint
-                key={`${i}-${filled}`}
-                className={`h-4 w-4 transition-colors duration-300 ${filled ? "animate-pop text-amber-glow-400" : "text-night-600"}`}
-              />
-            );
-          })}
-        </span>
+                Pick for me
+              </button>
+            )}
+          </span>
+        </div>
+        <div
+          className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-night-700"
+          role="progressbar"
+          aria-valuenow={Math.round(conf * 100)}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label="How well we know your taste"
+        >
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-amber-glow-600 to-amber-glow-300 transition-[width] duration-500"
+            style={{ width: `${Math.max(4, conf * 100)}%` }}
+          />
+        </div>
       </div>
 
       {/* Card stack */}
-      <div className="relative w-full" style={{ touchAction: "pan-y" }}>
+      <div className="relative w-full">
         {next && (
           <div
             aria-hidden="true"
@@ -465,68 +569,65 @@ export function SwipeHunt({
         <div key={current.id} className="relative z-10">
           <div
             role="group"
-            aria-label={`${current.title}. Swipe right to keep, left to pass.`}
+            aria-label={`${current.title}. Swipe right if you want to watch it, left if not, up if you've seen it and loved it.`}
             onPointerDown={(e) => {
               if ((e.target as HTMLElement).closest("button") || flying) return;
-              drag.current = { x: e.clientX };
+              drag.current = { x: e.clientX, y: e.clientY };
               setDragging(true);
               (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
             }}
-            onPointerMove={(e) => drag.current && setDx(e.clientX - drag.current.x)}
+            onPointerMove={(e) => {
+              if (!drag.current) return;
+              setDx(e.clientX - drag.current.x);
+              setDy(Math.min(0, e.clientY - drag.current.y));
+            }}
             onPointerUp={() => {
               if (!drag.current) return;
               drag.current = null;
               setDragging(false);
-              if (dx > SWIPE_THRESHOLD) decide("right");
+              if (-dy > SWIPE_THRESHOLD && -dy > Math.abs(dx)) decide("up");
+              else if (dx > SWIPE_THRESHOLD) decide("right");
               else if (dx < -SWIPE_THRESHOLD) decide("left");
-              else setDx(0);
+              else {
+                setDx(0);
+                setDy(0);
+              }
             }}
             onPointerCancel={() => {
               drag.current = null;
               setDragging(false);
               setDx(0);
+              setDy(0);
             }}
             className={`select-none overflow-hidden rounded-3xl bg-night-850 shadow-2xl shadow-black/60 ring-1 ring-white/10 ${
               dragging ? "cursor-grabbing" : "cursor-grab"
             }`}
             style={{
-              transform: `translate(${offset}px, ${lift}px) rotate(${rotation}deg)`,
+              touchAction: "none",
+              transform: `translate(${fx}px, ${fy}px) rotate(${rotation}deg)`,
               opacity: flying ? 0 : 1,
-              transition: dragging
-                ? "none"
-                : `transform ${FLY_MS}ms cubic-bezier(0.3, 0.6, 0.4, 1), opacity ${FLY_MS}ms ease-in`,
+              transition: dragging ? "none" : `transform ${FLY_MS}ms cubic-bezier(0.3, 0.6, 0.4, 1), opacity ${FLY_MS}ms ease-in`,
             }}
           >
-            <div className="relative aspect-[2/3] max-h-[46dvh] w-full overflow-hidden bg-night-800 sm:max-h-[62dvh]">
+            <div className="relative aspect-[2/3] max-h-[44dvh] w-full overflow-hidden bg-night-800 sm:max-h-[60dvh]">
               {current.poster ? (
                 <img src={big(current.poster)!} alt="" draggable={false} className="h-full w-full object-cover" />
               ) : (
                 <div className="flex h-full items-center justify-center p-6 text-center font-display text-2xl text-mist-300">{current.title}</div>
               )}
               <div className="absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-night-850 to-transparent" />
-              {/* Colour wash that grows as you drag */}
-              <div
-                className={`pointer-events-none absolute inset-0 ${intent === "keep" ? "bg-emerald-400" : intent === "pass" ? "bg-red-500" : "bg-transparent"}`}
-                style={{ opacity: intent === "seen" || !intent ? 0 : progress * 0.18 }}
-              />
-              {showMatch && (
-                <span className="absolute left-3 top-3 rounded-full bg-night-950/85 px-2.5 py-1 text-xs font-bold text-amber-glow-300 ring-1 ring-amber-glow-400/30 backdrop-blur">
-                  {current.score}% match
-                </span>
-              )}
+              <div className={`pointer-events-none absolute inset-0 ${wash}`} style={{ opacity: dragSignal && dragSignal !== "skip" ? progress * 0.2 : 0 }} />
               {current.imdbRating !== null && (
                 <span className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-full bg-night-950/85 px-2.5 py-1 text-xs font-semibold text-mist-100 ring-1 ring-white/10 backdrop-blur">
                   <StarIcon className="h-3 w-3 text-amber-glow-400" /> <span className="text-mist-400">IMDb</span> {current.imdbRating.toFixed(1)}
                 </span>
               )}
-              {intent && intent !== "seen" && (
+              {stamp && (
                 <span
-                  className={`absolute top-16 rounded-xl border-4 px-4 py-1 font-display text-3xl font-black uppercase tracking-wider ${
-                    intent === "keep" ? "left-6 -rotate-12 border-emerald-400 text-emerald-300" : "right-6 rotate-12 border-red-400 text-red-300"
-                  }`}
-                  style={{ opacity: progress, transform: `scale(${0.8 + 0.2 * progress})` }}
+                  className={`absolute top-16 whitespace-nowrap rounded-xl border-4 px-4 py-1 font-display text-3xl font-black uppercase tracking-wider ${stamp.cls}`}
+                  style={{ opacity: progress }}
                 >
-                  {intent}
+                  {stamp.text}
                 </span>
               )}
             </div>
@@ -536,9 +637,7 @@ export function SwipeHunt({
                 {[current.year, runtime(current.runtime), current.genres.slice(0, 3).join(", ")].filter(Boolean).join(" · ")}
               </p>
               {current.reasons[0] && <p className="mt-2 text-sm text-amber-glow-200/90">{current.reasons[0]}</p>}
-              {current.overview && (
-                <p className="mt-2 line-clamp-2 text-sm leading-relaxed text-mist-300 sm:line-clamp-3">{current.overview}</p>
-              )}
+              {current.overview && <p className="mt-2 line-clamp-2 text-sm leading-relaxed text-mist-300 sm:line-clamp-3">{current.overview}</p>}
               <div className="mt-3 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-1.5">
                   {streams.slice(0, 4).map((p) =>
@@ -554,10 +653,7 @@ export function SwipeHunt({
                     ) : null,
                   )}
                 </div>
-                <button
-                  onClick={() => onDetails(current)}
-                  className="text-sm text-mist-400 underline-offset-4 transition hover:text-mist-100 hover:underline"
-                >
+                <button onClick={() => onDetails(current)} className="text-sm text-mist-400 underline-offset-4 transition hover:text-mist-100 hover:underline">
                   More info
                 </button>
               </div>
@@ -567,53 +663,55 @@ export function SwipeHunt({
       </div>
 
       {/* Controls */}
-      <div className="mt-6 flex items-center justify-center gap-4">
-        <button
-          onClick={undo}
-          disabled={!canUndo}
-          aria-label="Undo last swipe"
-          title="Undo last swipe"
-          className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-night-850 text-mist-300 transition hover:border-white/30 hover:text-mist-50 active:scale-90 disabled:pointer-events-none disabled:opacity-30"
-        >
-          <UndoIcon className="h-5 w-5" />
-        </button>
-        <button
-          onClick={() => decide("left")}
-          aria-label="Pass"
-          className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-red-400/50 bg-night-850 text-red-300 shadow-lg transition hover:scale-105 hover:border-red-400 hover:bg-red-400/10 active:scale-90"
-        >
-          <XIcon className="h-7 w-7" />
-        </button>
-        <button
-          onClick={() => decide("right")}
-          aria-label="Keep"
-          className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-emerald-400/50 bg-night-850 text-emerald-300 shadow-lg transition hover:scale-105 hover:border-emerald-400 hover:bg-emerald-400/10 active:scale-90"
-        >
-          <svg key={keepPulse} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={`h-7 w-7 ${keepPulse ? "animate-pop" : ""}`}>
-            <path d="M12 21s-7.5-4.6-9.5-9.4C1.2 8.4 3.3 5 6.7 5c2 0 3.4 1.1 4.3 2.4h2C13.9 6.1 15.3 5 17.3 5c3.4 0 5.5 3.4 4.2 6.6C19.5 16.4 12 21 12 21z" />
-          </svg>
-        </button>
-        <button
-          onClick={() => decide("up")}
-          aria-label="Seen it: skip without counting"
-          title="Seen it: skip without counting"
-          className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-night-850 text-mist-300 transition hover:border-white/30 hover:text-mist-50 active:scale-90"
-        >
-          <EyeOffIcon className="h-5 w-5" />
-        </button>
+      <div className="mt-5 grid w-full grid-cols-5 items-start gap-1 text-center text-[11px] text-mist-500">
+        {buttons.map((b) => (
+          <div key={b.key} className="flex flex-col items-center gap-1.5">
+            <div className="flex h-16 items-center">
+              <button
+                onClick={b.on}
+                disabled={b.disabled}
+                aria-label={b.label}
+                title={b.label}
+                className={`${ctrl} ${b.cls} disabled:pointer-events-none disabled:opacity-30`}
+              >
+                {b.el}
+              </button>
+            </div>
+            <span className="leading-tight">{b.label}</span>
+          </div>
+        ))}
       </div>
       <p className="mt-3 text-center text-xs text-mist-500">
-        Keep {TARGET_KEEPS} and we&apos;ll name tonight&apos;s pick.
-        <span className="hidden sm:inline"> Drag, tap, or use ← → keys.</span>
-        {kept.length > 0 && (
-          <>
-            {" "}
-            <button onClick={() => setPhase("result")} className="text-mist-300 underline-offset-4 hover:underline">
-              Pick from my {kept.length} keep{kept.length === 1 ? "" : "s"} now
-            </button>
-          </>
-        )}
+        <span className="hidden sm:inline">Drag or use the arrow keys: → want · ← nope · ↑ loved it · ↓ skip. </span>
+        {canPick ? "Tap Pick for me any time, or keep going and we'll call it." : "A few more swipes and we'll start picking."}
       </p>
+    </div>
+  );
+}
+
+/** A small row of posters you can tap to make tonight's pick. */
+function PickRow({ title, items, onPick }: { title: string; items: Recommendation[]; onPick: (r: Recommendation) => void }) {
+  return (
+    <div>
+      <h4 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-mist-500">{title}</h4>
+      <ul className="mt-3 flex gap-3 overflow-x-auto pb-2">
+        {items.slice(0, 6).map((r) => (
+          <li key={r.id} className="w-20 flex-none">
+            <button onClick={() => onPick(r)} className="group block w-full text-left">
+              {r.poster ? (
+                <img
+                  src={r.poster}
+                  alt=""
+                  className="aspect-[2/3] w-full rounded-xl object-cover ring-1 ring-white/10 transition group-hover:-translate-y-0.5 group-hover:ring-amber-glow-400/50"
+                />
+              ) : (
+                <div className="aspect-[2/3] w-full rounded-xl bg-night-700" />
+              )}
+              <span className="mt-1.5 line-clamp-2 block text-xs text-mist-300">{r.title}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

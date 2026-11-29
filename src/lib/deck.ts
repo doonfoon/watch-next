@@ -33,7 +33,7 @@ export interface DeckResponse {
   notes: string[];
 }
 
-const DECK_SIZE = 30;
+const DECK_SIZE = 48; // longer sessions need a bigger, more varied pool
 
 const year = (d?: string) => (d ? d.slice(0, 4) : null);
 const decadeOf = (d?: string) => {
@@ -92,6 +92,8 @@ export async function genreDeck(req: DeckRequest): Promise<DeckResponse> {
     safe(discover({ ...base, sortBy: "vote_average.desc", minVotes: 1500, page: 1 })),
     safe(discover({ ...base, sortBy: "popularity.desc", minVotes: 300, page: 1 })),
     safe(discover({ ...base, sortBy: "vote_average.desc", minVotes: 400, page: 2 })),
+    safe(discover({ ...base, sortBy: "vote_count.desc", page: 3 })),
+    safe(discover({ ...base, sortBy: "popularity.desc", minVotes: 300, page: 2 })),
   ]);
 
   const exclude = new Set(req.exclude ?? []);
@@ -125,7 +127,7 @@ export async function genreDeck(req: DeckRequest): Promise<DeckResponse> {
     }
   }
 
-  const want = Math.min(48, Math.max(10, req.limit ?? DECK_SIZE));
+  const want = Math.min(60, Math.max(10, req.limit ?? DECK_SIZE));
   const details = await mapLimit(dealt.slice(0, Math.round(want * 1.6)), 8, (m) => getMovieDetails(m.id).catch(() => null));
 
   const services = new Set(req.region ? (req.services ?? []) : []);
