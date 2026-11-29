@@ -1,0 +1,187 @@
+"use client";
+
+// Letterboxd history, read from the member's own data export (and optionally their public feed).
+// Everything stays in this browser; only "title|year" keys are sent with a hunt to filter results.
+
+import { strFromU8, unzipSync } from "fflate";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { titleKey } from "@/lib/titles";
+
+export interface LbFilm {
+  title: string;
+  year: string | null;
+}
+
+export interface FeedFilm extends LbFilm {
+  tmdbId: number | null;
+}
+
+export interface LetterboxdData {
+  /** Films from the export: watched.csv + diary.csv + ratings.csv, de-duplicated. */
+  films: LbFilm[];
+  fileName: string | null;
+  importedAt: string | null;
+  username: string | null;
+  feed: FeedFilm[];
+  feedCheckedAt: string | null;
+  /** Hide watched films from results. */
+  hide: boolean;
+}
+
+const STORAGE_KEY = "wolfpack:letterboxd:v1";
+const FEED_REFRESH_MS = 30 * 60 * 1000;
+
+export const EMPTY_LETTERBOXD: LetterboxdData = {
+  films: [],
+  fileName: null,
+  importedAt: null,
+  username: null,
+  feed: [],
+  feedCheckedAt: null,
+  hide: true,
+};
+
+/** Minimal RFC 4180 CSV parser: quoted fields, escaped quotes, commas and newlines inside quotes. */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  const src = text.replace(/^﻿/, "");
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quoted) {
+      if (c === '"') {
+        if (src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else quoted = false;
+      } else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") {
+      row.push(field);
+      field = "";
+    } else if (c === "\n" || c === "\r") {
+      if (c === "\r" && src[i + 1] === "\n") i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else field += c;
+  }
+  if (field || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.filter((r) => r.some((x) => x.trim()));
+}
+
+/** Films (Name + Year columns) from one Letterboxd CSV. */
+function filmsFromCsv(text: string): LbFilm[] {
+  const [header, ...rows] = parseCsv(text);
+  if (!header) return [];
+  const name = header.findIndex((h) => h.trim().toLowerCase() === "name");
+  const year = header.findIndex((h) => h.trim().toLowerCase() === "year");
+  if (name < 0) return [];
+  return rows
+    .map((r) => ({ title: (r[name] ?? "").trim(), year: year >= 0 ? (r[year] ?? "").trim() || null : null }))
+    .filter((f) => f.title);
+}
+
+export class LetterboxdImportError extends Error {}
+
+/** Read a Letterboxd export: the .zip as downloaded, or a single CSV from inside it. */
+export async function readLetterboxdExport(file: File): Promise<{ films: LbFilm[]; sources: string[] }> {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const texts: [string, string][] = [];
+  const isZip = buf[0] === 0x50 && buf[1] === 0x4b; // "PK"
+
+  if (isZip) {
+    let entries: Record<string, Uint8Array>;
+    try {
+      entries = unzipSync(buf, {
+        filter: (f) => /(^|\/)(watched|diary|ratings)\.csv$/i.test(f.name) && !/(^|\/)deleted\//i.test(f.name),
+      });
+    } catch {
+      throw new LetterboxdImportError("That .zip couldn't be opened. Try downloading the export again.");
+    }
+    for (const [path, data] of Object.entries(entries)) texts.push([path.split("/").pop()!, strFromU8(data)]);
+    if (!texts.length) {
+      throw new LetterboxdImportError(
+        "That .zip doesn't look like a Letterboxd export (no watched.csv inside). Make sure you used Export your data on letterboxd.com.",
+      );
+    }
+  } else if (/\.csv$/i.test(file.name) || file.type.includes("csv") || file.type.startsWith("text/")) {
+    texts.push([file.name, new TextDecoder().decode(buf)]);
+  } else {
+    throw new LetterboxdImportError("Please choose the .zip file from Letterboxd (or watched.csv from inside it).");
+  }
+
+  const seen = new Set<string>();
+  const films: LbFilm[] = [];
+  for (const [, text] of texts) {
+    for (const f of filmsFromCsv(text)) {
+      const k = titleKey(f.title, f.year);
+      if (!seen.has(k)) {
+        seen.add(k);
+        films.push(f);
+      }
+    }
+  }
+  if (!films.length) {
+    throw new LetterboxdImportError("No films found in that file. Is it the right export?");
+  }
+  return { films, sources: texts.map(([n]) => n) };
+}
+
+/** Letterboxd history saved on this device, plus the public feed refresh. */
+export function useLetterboxd() {
+  const [data, setData] = useState<LetterboxdData>(EMPTY_LETTERBOXD);
+  const loaded = useRef(false);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) setData({ ...EMPTY_LETTERBOXD, ...(JSON.parse(raw) as Partial<LetterboxdData>) });
+    } catch {}
+    loaded.current = true;
+  }, []);
+
+  useEffect(() => {
+    if (!loaded.current) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch {}
+  }, [data]);
+
+  const refreshFeed = useCallback(async (username: string): Promise<{ ok: boolean; error?: string; count?: number }> => {
+    try {
+      const res = await fetch(`/api/letterboxd?user=${encodeURIComponent(username)}`);
+      const json = await res.json();
+      if (!res.ok) return { ok: false, error: json.error ?? "Couldn't reach Letterboxd" };
+      const feed: FeedFilm[] = json.films.map((f: FeedFilm) => ({ title: f.title, year: f.year, tmdbId: f.tmdbId }));
+      setData((d) => ({ ...d, username, feed, feedCheckedAt: new Date().toISOString() }));
+      return { ok: true, count: feed.length };
+    } catch {
+      return { ok: false, error: "Couldn't reach Letterboxd" };
+    }
+  }, []);
+
+  // Keep recent watches current: re-check the public feed at most every 30 minutes.
+  useEffect(() => {
+    if (!data.username) return;
+    const last = data.feedCheckedAt ? Date.parse(data.feedCheckedAt) : 0;
+    if (Date.now() - last > FEED_REFRESH_MS) refreshFeed(data.username);
+    // Only on load / when the username changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data.username]);
+
+  const connected = data.films.length > 0 || data.feed.length > 0;
+  const keys = useCallback(
+    () => [...new Set([...data.films, ...data.feed].map((f) => titleKey(f.title, f.year)))],
+    [data.films, data.feed],
+  );
+  const feedIds = data.feed.map((f) => f.tmdbId).filter((x): x is number => Number.isInteger(x));
+
+  return { data, setData, connected, keys, feedIds, refreshFeed };
+}

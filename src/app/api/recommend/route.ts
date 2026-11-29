@@ -45,6 +45,9 @@ export async function POST(req: Request) {
       exclude: Array.isArray(body.exclude)
         ? body.exclude.filter((x): x is number => Number.isInteger(x) && x > 0).slice(0, 1000)
         : undefined,
+      excludeTitles: Array.isArray(body.excludeTitles)
+        ? body.excludeTitles.filter((x): x is string => typeof x === "string" && x.length <= 200).slice(0, 10000)
+        : undefined,
       limit: typeof body.limit === "number" && Number.isInteger(body.limit) ? body.limit : undefined,
       region: typeof body.region === "string" && /^[A-Z]{2}$/.test(body.region) ? body.region : undefined,
       services: Array.isArray(body.services)

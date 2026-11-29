@@ -12,6 +12,8 @@ import { SearchBox } from "./SearchBox";
 import { Traits } from "./Traits";
 import { useWatchPrefs, WatchButton, WatchSettings } from "./WatchSettings";
 import { MAX_EXCLUDE, useSeen } from "./seen";
+import { useLetterboxd } from "./letterboxd";
+import { LetterboxdButton, LetterboxdImport } from "./LetterboxdImport";
 import type { Movie, Recommendation, RecommendResponse } from "./types";
 
 const STEPS = [
@@ -57,6 +59,11 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
   const seenStore = useSeen();
   const seenRef = useRef(seenStore.seen);
   seenRef.current = seenStore.seen;
+  const lb = useLetterboxd();
+  const lbRef = useRef(lb);
+  lbRef.current = lb;
+  const [lbOpen, setLbOpen] = useState(false);
+  const lbAtOpen = useRef("");
   const [watchPrefs, setWatchPrefs] = useWatchPrefs();
   const [watchOpen, setWatchOpen] = useState(false);
   // hunt() reads the latest prefs without needing to be recreated.
@@ -95,7 +102,11 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
             movies: p.picks.map((m) => m.id),
             disabledTraits: p.disabled,
             requiredTraits: p.required ?? requiredRef.current,
-            exclude: seenRef.current.slice(-MAX_EXCLUDE).map((m) => m.id),
+            exclude: [
+              ...seenRef.current.slice(-MAX_EXCLUDE).map((m) => m.id),
+              ...(lbRef.current.data.hide ? lbRef.current.feedIds : []),
+            ],
+            excludeTitles: lbRef.current.data.hide ? lbRef.current.keys() : undefined,
             limit: RESULTS_FETCHED,
             modifier: p.modifier,
             minImdb: features.imdb ? p.minImdb : undefined,
@@ -409,13 +420,22 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
               imdbEnabled={features.imdb}
               onSubmit={() => ready && startHunt()}
               extra={
-                <WatchButton
-                  prefs={watchPrefs}
-                  onClick={() => {
-                    watchAtOpen.current = JSON.stringify(watchPrefs);
-                    setWatchOpen(true);
-                  }}
-                />
+                <div className="flex flex-wrap gap-2">
+                  <WatchButton
+                    prefs={watchPrefs}
+                    onClick={() => {
+                      watchAtOpen.current = JSON.stringify(watchPrefs);
+                      setWatchOpen(true);
+                    }}
+                  />
+                  <LetterboxdButton
+                    lb={lb}
+                    onClick={() => {
+                      lbAtOpen.current = JSON.stringify([lb.data.films.length, lb.data.feed.length, lb.data.hide, lb.data.importedAt]);
+                      setLbOpen(true);
+                    }}
+                  />
+                </div>
               }
             />
             <div className="mt-5 hidden items-center gap-4 sm:flex">
@@ -523,6 +543,20 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                         {seenStore.seen.length
                           ? `${seenStore.seen.length} movie${seenStore.seen.length === 1 ? "" : "s"} marked “seen it” on this device. They're left out of every hunt.`
                           : "Seen one already? Tap “Seen it” on a poster to swap it for another."}
+                        {!lb.connected && (
+                          <>
+                            {" "}
+                            <button
+                              onClick={() => {
+                                lbAtOpen.current = JSON.stringify([0, 0, lb.data.hide, null]);
+                                setLbOpen(true);
+                              }}
+                              className="text-mist-300 underline-offset-4 hover:underline"
+                            >
+                              Or import your Letterboxd history.
+                            </button>
+                          </>
+                        )}
                         {visible.length < RESULTS_SHOWN && data.results.length >= RESULTS_FETCHED && (
                           <>
                             {" "}
@@ -629,6 +663,24 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
             setWatchOpen(false);
             // Re-run the current hunt if the settings that affect results changed.
             if (data && !stale && JSON.stringify(watchRef.current) !== watchAtOpen.current) {
+              hunt({ picks, modifier, minImdb, minTmdb, disabled }, { scroll: false });
+            }
+          }}
+        />
+      )}
+
+      {lbOpen && (
+        <LetterboxdImport
+          lb={lb}
+          onClose={() => {
+            setLbOpen(false);
+            const now = JSON.stringify([
+              lbRef.current.data.films.length,
+              lbRef.current.data.feed.length,
+              lbRef.current.data.hide,
+              lbRef.current.data.importedAt,
+            ]);
+            if (data && !stale && now !== lbAtOpen.current) {
               hunt({ picks, modifier, minImdb, minTmdb, disabled }, { scroll: false });
             }
           }}

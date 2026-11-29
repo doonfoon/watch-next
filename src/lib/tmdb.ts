@@ -43,6 +43,7 @@ export interface MovieSummary {
   popularity?: number;
   genre_ids?: number[];
   original_language?: string;
+  original_title?: string;
   adult?: boolean;
 }
 

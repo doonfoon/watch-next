@@ -18,6 +18,11 @@ share that thread, not just ones similar to one of them.
   stream.
 - **Seen it:** hide a movie you've seen and the next match takes its spot. The list is saved on
   your device and left out of every future hunt (with undo and a clear button).
+- **Letterboxd import:** drop in your Letterboxd data export (the .zip from Settings → Data) to hide
+  everything you've logged. Add your username to also pick up films you log later (reads your
+  public diary feed). Read in the browser and saved on your device; only title + year keys are sent
+  with a search to filter results.
+- **Trailers:** each movie's panel links to its official trailer (TMDB video data).
 - **Must-haves:** tap a shared trait to require it, tap again to ignore it.
 - **Minimum IMDb / TMDB rating filters.** IMDb ratings come from OMDb. *(IMDb optional)*
 - **One-off searches:** nothing is saved; swap a movie out or start over any time. Click any
@@ -78,6 +83,7 @@ src/lib/steer.ts              optional Claude fallback for phrases the rules don
 src/lib/recommend.ts          common thread, candidates, scoring, filters
 src/app/api/search/route.ts   GET  /api/search?q=...
 src/app/api/recommend/route.ts POST /api/recommend { movies, disabledTraits?, modifier?, minImdb?, minTmdb? }
+src/app/api/letterboxd/route.ts GET /api/letterboxd?user=NAME (public diary feed, not stored)
 src/app/api/providers/route.ts GET  /api/providers?region=US (streaming services list)
 src/app/api/movies/route.ts   GET  /api/movies?ids=... (restores shared links)
 src/components/WolfpackPicks.tsx  the page: hero, pack, refine, results, share

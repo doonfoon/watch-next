@@ -1,6 +1,7 @@
 import { getImdbRating, omdbEnabled } from "./omdb";
 import { isEmptySteering, mergeSteering, parseModifier, type Steering } from "./modifiers";
 import { aiEnabled, interpretModifier, rerank } from "./steer";
+import { inTitleSet } from "./titles";
 import {
   discover,
   findKeyword,
@@ -50,6 +51,8 @@ export interface RecommendRequest {
   services?: number[];
   /** TMDB ids to leave out, e.g. movies the viewer marked "seen it". */
   exclude?: number[];
+  /** "title|year" keys (see lib/titles) of films the viewer has watched, e.g. from a Letterboxd export. */
+  excludeTitles?: string[];
   /** How many results to return (default 24, max 60). Extra ones refill spots the viewer clears. */
   limit?: number;
 }
@@ -593,8 +596,17 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   type Candidate = { summary: MovieSummary; recHits: Set<string>; sourceHits: number };
   const exclude = new Set([...req.movies, ...notLike.map((m) => m.id), ...(req.exclude ?? [])]);
   const candidates = new Map<number, Candidate>();
+  const watched = new Set(req.excludeTitles ?? []);
+  const hiddenWatched = new Set<number>();
   const add = (m: MovieSummary, recFrom?: string) => {
     if (exclude.has(m.id) || m.adult) return;
+    if (watched.size) {
+      const y = year(m.release_date);
+      if (inTitleSet(watched, m.title, y) || (m.original_title && inTitleSet(watched, m.original_title, y))) {
+        hiddenWatched.add(m.id);
+        return;
+      }
+    }
     const c = candidates.get(m.id) ?? { summary: m, recHits: new Set(), sourceHits: 0 };
     if (recFrom) c.recHits.add(recFrom);
     c.sourceHits++;
@@ -892,6 +904,11 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       }
       kept.push(s);
     }
+  }
+  if (hiddenWatched.size) {
+    notes.push(
+      `Hid ${hiddenWatched.size} movie${hiddenWatched.size === 1 ? "" : "s"} you've already watched on Letterboxd.`,
+    );
   }
   if (filteredByRequired) {
     notes.push(
