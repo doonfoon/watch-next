@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getMovieDetails, posterUrl, TmdbConfigError } from "@/lib/tmdb";
+import { getMovieDetails, posterUrl, TmdbBusyError, TmdbConfigError } from "@/lib/tmdb";
 
 /** GET /api/movies?ids=949,500 → poster-card summaries, used to restore shared links. */
 export async function GET(req: Request) {
@@ -20,7 +20,7 @@ export async function GET(req: Request) {
       }));
     return NextResponse.json({ results });
   } catch (err) {
-    const status = err instanceof TmdbConfigError ? 500 : 502;
+    const status = err instanceof TmdbConfigError ? 500 : err instanceof TmdbBusyError ? 503 : 502;
     return NextResponse.json({ error: (err as Error).message }, { status });
   }
 }

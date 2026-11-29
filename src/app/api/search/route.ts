@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { posterUrl, searchMovies, TmdbConfigError } from "@/lib/tmdb";
+import { posterUrl, searchMovies, TmdbBusyError, TmdbConfigError } from "@/lib/tmdb";
 
 export async function GET(req: Request) {
   const q = new URL(req.url).searchParams.get("q")?.trim() ?? "";
@@ -15,7 +15,7 @@ export async function GET(req: Request) {
     }));
     return NextResponse.json({ results });
   } catch (err) {
-    const status = err instanceof TmdbConfigError ? 500 : 502;
+    const status = err instanceof TmdbConfigError ? 500 : err instanceof TmdbBusyError ? 503 : 502;
     return NextResponse.json({ error: (err as Error).message }, { status });
   }
 }

@@ -71,6 +71,8 @@ export function SwipeHunt({
   onLove,
   onSeenPick,
   fetchPicks,
+  ratings,
+  onNeedRatings,
   browseLabel = "Change genre",
 }: {
   /** The pool to swipe through. May grow while swiping (tailored picks). */
@@ -90,6 +92,10 @@ export function SwipeHunt({
   onSeenPick?: (r: Recommendation) => void;
   /** Fresh, unswiped candidates for the final pick, from the viewer's strongest positives. */
   fetchPicks: (seedIds: number[], excludeIds: number[]) => Promise<Recommendation[]>;
+  /** IMDb ratings fetched lazily by the page, by movie id. */
+  ratings?: Map<number, number | null>;
+  /** Ask the page to look up IMDb ratings for cards about to be shown. */
+  onNeedRatings?: (cards: Recommendation[]) => void;
   browseLabel?: string;
 }) {
   const [history, setHistory] = useState<Swipe[]>([]);
@@ -152,13 +158,29 @@ export function SwipeHunt({
     return () => clearTimeout(t);
   }, []);
 
-  // Load the next posters ahead of time so cards never flash in empty.
+  // Load the next posters ahead of time so cards never flash in empty, and ask for their IMDb ratings.
   useEffect(() => {
-    for (const r of [current, next]) {
-      const src = r && big(r.poster);
+    const upcoming = [current, next].filter((r): r is Recommendation => Boolean(r));
+    for (const r of upcoming) {
+      const src = big(r.poster);
       if (src) new Image().src = src;
     }
-  }, [current, next]);
+    if (upcoming.length) onNeedRatings?.(upcoming);
+    // Only when the dealt cards change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentId, nextId]);
+
+  // On the reveal, rate the pick and the alternates people will look at.
+  useEffect(() => {
+    if (phase !== "reveal") return;
+    const shown = [customPick ?? picks[pickIdx], ...picks.slice(pickIdx + 1, pickIdx + 5)].filter(
+      (r): r is Recommendation => Boolean(r),
+    );
+    if (shown.length) onNeedRatings?.(shown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, pickIdx, customPick, picks]);
+
+  const imdbOf = (r: Recommendation) => r.imdbRating ?? ratings?.get(r.id) ?? null;
 
   const finish = useCallback(async () => {
     setPhase("picking");
@@ -320,11 +342,11 @@ export function SwipeHunt({
               <h3 className="mt-2 font-display text-3xl font-bold leading-tight text-mist-50 sm:text-4xl">{pick.title}</h3>
               <p className="mt-1 text-sm text-mist-400">
                 {[pick.year, runtime(pick.runtime), pick.genres.slice(0, 3).join(", ")].filter(Boolean).join(" · ")}
-                {pick.imdbRating !== null && (
-                  <>
+                {imdbOf(pick) !== null && (
+                  <span className="animate-fade-in">
                     {" · "}
-                    <StarIcon className="inline h-3 w-3 text-amber-glow-400" /> IMDb {pick.imdbRating.toFixed(1)}
-                  </>
+                    <StarIcon className="inline h-3 w-3 text-amber-glow-400" /> IMDb {imdbOf(pick)!.toFixed(1)}
+                  </span>
                 )}
               </p>
               {because && <p className="mt-3 text-sm font-semibold text-amber-glow-200">{because}</p>}
@@ -617,9 +639,9 @@ export function SwipeHunt({
               )}
               <div className="absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-night-850 to-transparent" />
               <div className={`pointer-events-none absolute inset-0 ${wash}`} style={{ opacity: dragSignal && dragSignal !== "skip" ? progress * 0.2 : 0 }} />
-              {current.imdbRating !== null && (
-                <span className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-full bg-night-950/85 px-2.5 py-1 text-xs font-semibold text-mist-100 ring-1 ring-white/10 backdrop-blur">
-                  <StarIcon className="h-3 w-3 text-amber-glow-400" /> <span className="text-mist-400">IMDb</span> {current.imdbRating.toFixed(1)}
+              {imdbOf(current) !== null && (
+                <span className="absolute right-3 top-3 inline-flex animate-fade-in items-center gap-1 rounded-full bg-night-950/85 px-2.5 py-1 text-xs font-semibold text-mist-100 ring-1 ring-white/10 backdrop-blur">
+                  <StarIcon className="h-3 w-3 text-amber-glow-400" /> <span className="text-mist-400">IMDb</span> {imdbOf(current)!.toFixed(1)}
                 </span>
               )}
               {stamp && (

@@ -6,6 +6,8 @@ const BASE = "https://api.themoviedb.org/3";
 export const IMAGE_BASE = "https://image.tmdb.org/t/p";
 
 export class TmdbConfigError extends Error {}
+/** TMDB kept answering 429 (too many requests per second). */
+export class TmdbBusyError extends Error {}
 
 export interface Genre {
   id: number;
@@ -123,15 +125,27 @@ async function tmdb<T>(path: string, params: Record<string, string | number | un
     if (v !== undefined && v !== "") search.set(k, String(v));
   }
   const qs = [search.toString(), query].filter(Boolean).join("&");
-  const res = await fetch(`${BASE}${path}${qs ? `?${qs}` : ""}`, {
-    headers: { accept: "application/json", ...headers },
-    // TMDB data changes slowly; cache responses for a day.
-    next: { revalidate: 60 * 60 * 24 },
-  });
-  if (!res.ok) {
-    throw new Error(`TMDB ${path} failed: ${res.status} ${res.statusText}`);
+  const url = `${BASE}${path}${qs ? `?${qs}` : ""}`;
+  // TMDB has no daily quota, only a per-second rate limit (HTTP 429). Wait and retry a couple of times.
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, {
+      headers: { accept: "application/json", ...headers },
+      // TMDB data changes slowly; cache responses for a day.
+      next: { revalidate: 60 * 60 * 24 },
+    });
+    if (res.status === 429 && attempt < 2) {
+      const wait = Math.min(5, Number(res.headers.get("retry-after")) || 1 + attempt);
+      console.warn(`[tmdb] Rate limited on ${path}; retrying in ${wait}s`);
+      await new Promise((r) => setTimeout(r, wait * 1000));
+      continue;
+    }
+    if (res.status === 429) {
+      console.error(`[tmdb] Still rate limited on ${path} after retries`);
+      throw new TmdbBusyError("The movie database is busy right now. Please try again in a moment.");
+    }
+    if (!res.ok) throw new Error(`TMDB ${path} failed: ${res.status} ${res.statusText}`);
+    return (await res.json()) as T;
   }
-  return (await res.json()) as T;
 }
 
 export async function searchMovies(query: string): Promise<MovieSummary[]> {

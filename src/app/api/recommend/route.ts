@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { recommend } from "@/lib/recommend";
-import { TmdbConfigError } from "@/lib/tmdb";
+import { TmdbBusyError, TmdbConfigError } from "@/lib/tmdb";
 
 // Steering makes two Claude calls on top of the TMDB lookups.
 export const maxDuration = 60;
@@ -49,6 +49,7 @@ export async function POST(req: Request) {
         ? body.excludeTitles.filter((x): x is string => typeof x === "string" && x.length <= 200).slice(0, 10000)
         : undefined,
       limit: typeof body.limit === "number" && Number.isInteger(body.limit) ? body.limit : undefined,
+      skipImdb: body.skipImdb === true,
       region: typeof body.region === "string" && /^[A-Z]{2}$/.test(body.region) ? body.region : undefined,
       services: Array.isArray(body.services)
         ? body.services.filter((x): x is number => Number.isInteger(x) && x > 0).slice(0, 40)
@@ -57,7 +58,7 @@ export async function POST(req: Request) {
     return NextResponse.json(response);
   } catch (err) {
     console.error(err);
-    const status = err instanceof TmdbConfigError ? 500 : 502;
+    const status = err instanceof TmdbConfigError ? 500 : err instanceof TmdbBusyError ? 503 : 502;
     return NextResponse.json({ error: (err as Error).message }, { status });
   }
 }

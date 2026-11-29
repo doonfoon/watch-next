@@ -88,6 +88,10 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
   const [minImdb, setMinImdb] = useState(0);
   const [deck, setDeck] = useState<Recommendation[] | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
+  // IMDb ratings fetched lazily for cards actually shown (saves OMDb's daily lookups).
+  const [ratings, setRatings] = useState<Map<number, number | null>>(new Map());
+  const requested = useRef<Set<number>>(new Set());
+  const imdbStopped = useRef(false);
   const [session, setSession] = useState(0);
   const [loading, setLoading] = useState(false);
   const [tailoring, setTailoring] = useState(false);
@@ -139,6 +143,33 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
     }
   }
 
+  /** Look up IMDb ratings for cards about to be shown, a few at a time. */
+  async function needRatings(cards: Recommendation[]) {
+    if (!ctx.imdbEnabled || imdbStopped.current) return;
+    const todo = cards.filter((r) => r.imdbRating === null && r.imdbUrl && !requested.current.has(r.id));
+    if (!todo.length) return;
+    todo.forEach((r) => requested.current.add(r.id));
+    const ttOf = (r: Recommendation) => r.imdbUrl!.match(/tt\d+/)?.[0];
+    try {
+      const ids = todo.map(ttOf).filter(Boolean).join(",");
+      const res = await fetch(`/api/imdb?ids=${ids}`);
+      const json = await res.json();
+      if (!res.ok) return;
+      setRatings((m) => {
+        const out = new Map(m);
+        for (const r of todo) {
+          const tt = ttOf(r);
+          if (tt && tt in json.ratings) out.set(r.id, json.ratings[tt]);
+        }
+        return out;
+      });
+      if (json.limited) {
+        imdbStopped.current = true;
+        setNotes((n) => [...new Set([...n, "IMDb ratings are unavailable right now (daily lookup limit reached)."])]);
+      }
+    } catch {}
+  }
+
   /** Ask the recommender for films like these seeds, staying in the chosen genres. */
   async function recommendFrom(seedIds: number[], excludeIds: number[], limit: number): Promise<Recommendation[]> {
     const res = await fetch("/api/recommend", {
@@ -153,6 +184,8 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
         exclude: [...ctx.excludeIds(), ...excludeIds],
         excludeTitles: ctx.excludeTitles(),
         limit,
+        // Without an IMDb filter the server skips ratings; we fetch them for cards we show.
+        skipImdb: !(ctx.imdbEnabled && minImdb),
       }),
     });
     const json = await res.json();
@@ -333,6 +366,8 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
           onLove={ctx.rememberSeen}
           onSeenPick={ctx.rememberSeen}
           fetchPicks={(seeds, exclude) => recommendFrom(seeds, exclude, 30)}
+          ratings={ratings}
+          onNeedRatings={needRatings}
           imdb={
             ctx.imdbEnabled
               ? {

@@ -1,4 +1,4 @@
-import { getImdbRating, omdbEnabled } from "./omdb";
+import { getImdbRating, IMDB_LIMIT_NOTE, omdbAvailable, omdbEnabled, omdbLimited } from "./omdb";
 import { isEmptySteering, mergeSteering, parseModifier, type Steering } from "./modifiers";
 import { aiEnabled, interpretModifier, rerank } from "./steer";
 import { inTitleSet } from "./titles";
@@ -55,6 +55,8 @@ export interface RecommendRequest {
   excludeTitles?: string[];
   /** How many results to return (default 24, max 60). Extra ones refill spots the viewer clears. */
   limit?: number;
+  /** Don't look up IMDb ratings for display (the client fetches them for cards it shows). */
+  skipImdb?: boolean;
 }
 
 export interface WatchProvider {
@@ -127,6 +129,8 @@ const WRITING_JOBS = new Set(["Screenplay", "Writer", "Story", "Novel", "Author"
 const TOP_CAST = 6;
 const RESULT_LIMIT = 24;
 const MAX_RESULT_LIMIT = 60;
+/** Without an IMDb filter, look up ratings only for the cards people see first. */
+const DISPLAY_IMDB = 24;
 const RERANK_LIMIT = 30;
 const MIN_TMDB_VOTES = 50;
 /** Minimum common-thread score (0–1) for a result when the picks share something. */
@@ -937,29 +941,38 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   scored = scored.filter((s) => s.matched.length || s.reasons.length || aiReasons.has(s.details.id));
 
   // ---- 6. IMDb ratings (filter + display) -------------------------------
-  const wantImdb = omdbEnabled();
-  if (req.minImdb && !wantImdb) notes.push("The IMDb filter needs OMDB_API_KEY on the server, so it was ignored.");
+  // OMDb's free key allows 1,000 lookups a day, so only look up what's needed: everything we
+  // filter when a Min IMDb is set, otherwise just the cards people will see first.
+  const filterImdb = Boolean(req.minImdb) && omdbEnabled();
+  if (req.minImdb && !omdbEnabled()) notes.push("The IMDb filter needs OMDB_API_KEY on the server, so it was ignored.");
   const imdb = new Map<number, number | null>();
   const kept: Scored[] = [];
   const BATCH = 8;
   const limit = Math.min(MAX_RESULT_LIMIT, Math.max(1, req.limit ?? RESULT_LIMIT));
   for (let i = 0; i < scored.length && kept.length < limit; i += BATCH) {
     const batch = scored.slice(i, i + BATCH);
-    if (wantImdb) {
+    if (filterImdb && omdbAvailable()) {
       const ratings = await Promise.all(batch.map((s) => getImdbRating(s.details.imdb_id)));
       batch.forEach((s, j) => imdb.set(s.details.id, ratings[j]));
     }
     for (const s of batch) {
       if (kept.length >= limit) break;
-      if (wantImdb && req.minImdb) {
+      // If OMDb hit its daily limit mid-way, stop filtering rather than hide everything.
+      if (filterImdb && omdbAvailable()) {
         const r = imdb.get(s.details.id);
-        if (r === null || r === undefined || r < req.minImdb) {
+        if (r === null || r === undefined || r < req.minImdb!) {
           filteredByRating++;
           continue;
         }
       }
       kept.push(s);
     }
+  }
+  if (filterImdb && omdbLimited()) notes.push(IMDB_LIMIT_NOTE);
+  if (!filterImdb && !req.skipImdb && omdbAvailable()) {
+    const shown = kept.slice(0, DISPLAY_IMDB);
+    const ratings = await Promise.all(shown.map((s) => getImdbRating(s.details.imdb_id)));
+    shown.forEach((s, j) => imdb.set(s.details.id, ratings[j]));
   }
   if (hiddenWatched.size) {
     notes.push(

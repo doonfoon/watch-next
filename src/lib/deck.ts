@@ -3,7 +3,7 @@
 // favourites, recent hits), filter out what the viewer has seen, and deal them so decades
 // and moods alternate instead of clumping.
 
-import { getImdbRating, omdbEnabled } from "./omdb";
+import { getImdbRating, IMDB_LIMIT_NOTE, omdbAvailable, omdbEnabled, omdbLimited } from "./omdb";
 import { buildCard, META_KEYWORDS, providerCanon, whereToWatch, type Recommendation } from "./recommend";
 import { inTitleSet } from "./titles";
 import { discover, GENRES, getMovieDetails, type MovieDetails, type MovieSummary } from "./tmdb";
@@ -131,13 +131,16 @@ export async function genreDeck(req: DeckRequest): Promise<DeckResponse> {
   const details = await mapLimit(dealt.slice(0, Math.round(want * 1.6)), 8, (m) => getMovieDetails(m.id).catch(() => null));
 
   const services = new Set(req.region ? (req.services ?? []) : []);
-  const wantImdb = omdbEnabled();
-  if (req.minImdb && !wantImdb) notes.push("The IMDb filter needs OMDB_API_KEY on the server, so it was ignored.");
+  // Only look up IMDb ratings when filtering by them; otherwise the page fetches ratings just for
+  // the cards it actually shows (OMDb's free key allows 1,000 lookups a day).
+  const filterImdb = Boolean(req.minImdb) && omdbEnabled();
+  if (req.minImdb && !omdbEnabled()) notes.push("The IMDb filter needs OMDB_API_KEY on the server, so it was ignored.");
   let filteredOut = 0;
   const results: Recommendation[] = [];
   for (let i = 0; i < details.length && results.length < want; i += 8) {
     const batch = details.slice(i, i + 8).filter((d): d is MovieDetails => d !== null);
-    const ratings = wantImdb ? await Promise.all(batch.map((d) => getImdbRating(d.imdb_id))) : batch.map(() => null);
+    const filtering = filterImdb && omdbAvailable();
+    const ratings = filtering ? await Promise.all(batch.map((d) => getImdbRating(d.imdb_id))) : batch.map(() => null);
     batch.forEach((d, j) => {
       if (results.length >= want) return;
       const watch = whereToWatch(d, req.region, canon);
@@ -146,7 +149,7 @@ export async function genreDeck(req: DeckRequest): Promise<DeckResponse> {
         return;
       }
       const imdb = ratings[j];
-      if (req.minImdb && wantImdb && (imdb === null || imdb < req.minImdb)) {
+      if (filtering && omdbAvailable() && (imdb === null || imdb < req.minImdb!)) {
         filteredOut++;
         return;
       }
@@ -161,6 +164,7 @@ export async function genreDeck(req: DeckRequest): Promise<DeckResponse> {
     });
   }
 
+  if (filterImdb && omdbLimited()) notes.push(IMDB_LIMIT_NOTE);
   if (hiddenWatched) notes.push(`Hid ${hiddenWatched} movie${hiddenWatched === 1 ? "" : "s"} you've already watched on Letterboxd.`);
   if (filteredOut) notes.push(`${filteredOut} didn't pass your rating or streaming filters.`);
   return { results, notes };

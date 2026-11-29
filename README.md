@@ -84,6 +84,15 @@ All TMDB calls happen server-side (`src/app/api/*`), so your key is never sent t
 6. **Explain** each result with the shared traits it matches, plus "Directed by Quentin
    Tarantino, like Reservoir Dogs, Pulp Fiction" and similar.
 
+## API limits
+
+- **TMDB:** no daily quota, only a per-second rate limit. Responses are cached for 24h; a 429 is
+  retried twice, then the user sees "The movie database is busy right now".
+- **OMDb (IMDb ratings), free key: 1,000 lookups/day.** Ratings are looked up only when needed
+  (for filtering, or for the cards on screen via `GET /api/imdb`); successful lookups are cached
+  for a day, errors never are. When OMDb reports its daily limit, the site stops asking for an
+  hour, skips the IMDb filter and says so. Look for `[omdb]` / `[tmdb]` lines in Vercel → Logs.
+
 ## Project layout
 
 ```
@@ -98,6 +107,7 @@ src/app/api/letterboxd/route.ts GET /api/letterboxd?user=NAME (public diary feed
 src/app/api/providers/route.ts GET  /api/providers?region=US (streaming services list)
 src/app/api/deck/route.ts     POST /api/deck { genres, era?, … } (Swipe hunt starter deck)
 src/lib/deck.ts               builds the genre deck
+src/app/api/imdb/route.ts     GET  /api/imdb?ids=tt… (ratings for cards on screen)
 src/app/api/movies/route.ts   GET  /api/movies?ids=... (restores shared links)
 src/components/WolfpackPicks.tsx  the page: hero, pack, refine, results, share
 src/components/{SearchBox,Pack,Refine,Traits,Results,ModeMenu,SwipeMode,SwipeHunt}.tsx  UI pieces

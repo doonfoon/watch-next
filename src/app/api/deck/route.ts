@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { ERAS, genreDeck, type Era } from "@/lib/deck";
-import { TmdbConfigError } from "@/lib/tmdb";
+import { TmdbBusyError, TmdbConfigError } from "@/lib/tmdb";
 
 export const maxDuration = 60;
 
@@ -31,7 +31,7 @@ export async function POST(req: Request) {
     return NextResponse.json(response);
   } catch (err) {
     console.error(err);
-    const status = err instanceof TmdbConfigError ? 500 : 502;
+    const status = err instanceof TmdbConfigError ? 500 : err instanceof TmdbBusyError ? 503 : 502;
     return NextResponse.json({ error: (err as Error).message }, { status });
   }
 }
