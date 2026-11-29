@@ -51,6 +51,8 @@ export interface Provider {
   provider_name: string;
   logo_path: string | null;
   display_priority?: number;
+  /** Per-country popularity rank, e.g. { US: 3 }. */
+  display_priorities?: Record<string, number>;
 }
 
 /** One country's entry from TMDB's watch/providers (data by JustWatch). */
@@ -167,9 +169,33 @@ export async function discover(opts: {
 }
 
 /** Streaming services available in a country, most popular first. */
+// Services list the same thing several ways: "Netflix Standard with Ads", "HBO Max Amazon Channel",
+// "Peacock Premium Plus"… Strip those suffixes so each service appears once.
+const PROVIDER_VARIANT =
+  /\s+(standard with ads|basic with ads|with ads|amazon channel|apple tv channel|roku premium channel|kids|premium plus|premium)$/i;
+
+export function providerBaseName(name: string): string {
+  let base = name.trim();
+  for (let prev = ""; prev !== base; ) {
+    prev = base;
+    base = base.replace(PROVIDER_VARIANT, "").trim();
+  }
+  return base || name;
+}
+
+/** Streaming services in a country, most popular there first, one entry per service. */
 export async function getProviderList(region: string): Promise<Provider[]> {
   const data = await tmdb<{ results: Provider[] }>("/watch/providers/movie", { watch_region: region, language: "en-US" });
-  return [...data.results].sort((a, b) => (a.display_priority ?? 999) - (b.display_priority ?? 999));
+  const rank = (p: Provider) => p.display_priorities?.[region] ?? p.display_priority ?? 999;
+  const byBase = new Map<string, Provider>();
+  for (const p of [...data.results].sort((a, b) => rank(a) - rank(b))) {
+    const base = providerBaseName(p.provider_name);
+    const existing = byBase.get(base);
+    // Keep the most popular entry, but prefer the plain "Netflix" entry's id and logo when there is one.
+    if (!existing) byBase.set(base, { ...p, provider_name: base });
+    else if (p.provider_name === base) byBase.set(base, { ...p, provider_name: base, display_priority: rank(existing) });
+  }
+  return [...byBase.values()];
 }
 
 /** Resolve a free-text theme ("time travel") to a TMDB keyword id. */

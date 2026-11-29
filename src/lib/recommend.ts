@@ -6,7 +6,9 @@ import {
   findKeyword,
   getMovieDetails,
   getPersonMovies,
+  getProviderList,
   posterUrl,
+  providerBaseName,
   searchMovies,
   type Keyword,
   type MovieDetails,
@@ -162,6 +164,29 @@ function featuresOf(m: MovieDetails): Features {
 // Shared traits
 // ---------------------------------------------------------------------------
 
+/** TMDB keywords that describe how a film was made or sold, not what it's like. */
+const META_KEYWORDS = new Set([
+  "remake",
+  "sequel",
+  "prequel",
+  "reboot",
+  "spin off",
+  "duringcreditsstinger",
+  "aftercreditsstinger",
+  "woman director",
+  "independent film",
+  "based on novel or book",
+  "based on comic",
+  "based on short story",
+  "based on play or musical",
+  "based on video game",
+  "based on tv series",
+  "based on young adult novel",
+  "live action remake",
+  "3d",
+  "imax",
+]);
+
 function findSharedTraits(seeds: MovieDetails[]): Trait[] {
   const n = seeds.length;
   const tally = new Map<string, Trait>();
@@ -183,7 +208,11 @@ function findSharedTraits(seeds: MovieDetails[]): Trait[] {
 
   const shared = [...tally.values()].filter((t) => t.count >= 2 /* at least two of the picks */);
   // English is the default, so "shared English language" says nothing.
-  const useful = shared.filter((t) => !(t.category === "language" && t.id === "language:en"));
+  const useful = shared.filter(
+    (t) =>
+      !(t.category === "language" && t.id === "language:en") &&
+      !(t.category === "keyword" && META_KEYWORDS.has(t.label.toLowerCase())),
+  );
   const keywords = useful
     .filter((t) => t.category === "keyword")
     .sort((a, b) => b.count - a.count)
@@ -352,15 +381,24 @@ export function describeThread(active: Trait[]): string | null {
 // Where to watch
 // ---------------------------------------------------------------------------
 
-function whereToWatch(d: MovieDetails, region: string | undefined): WhereToWatch | null {
+/** Canonical service per base name ("Netflix"), from the country's provider list. */
+type ProviderCanon = Map<string, Provider>;
+
+function whereToWatch(d: MovieDetails, region: string | undefined, canon: ProviderCanon): WhereToWatch | null {
   const r = region ? d["watch/providers"]?.results?.[region] : undefined;
   if (!r) return null;
   const map = (ps: Provider[] | undefined) => {
-    const seen = new Set<number>();
-    return [...(ps ?? [])]
-      .sort((a, b) => (a.display_priority ?? 999) - (b.display_priority ?? 999))
-      .filter((p) => (seen.has(p.provider_id) ? false : (seen.add(p.provider_id), true)))
-      .map((p) => ({ id: p.provider_id, name: p.provider_name, logo: posterUrl(p.logo_path, "w92") }));
+    const seen = new Set<string>();
+    const out: WatchProvider[] = [];
+    for (const p of [...(ps ?? [])].sort((a, b) => (a.display_priority ?? 999) - (b.display_priority ?? 999))) {
+      const base = providerBaseName(p.provider_name);
+      if (seen.has(base)) continue;
+      seen.add(base);
+      // Use the canonical id so it matches the services the viewer picked.
+      const c = canon.get(base);
+      out.push({ id: c?.provider_id ?? p.provider_id, name: base, logo: posterUrl(c?.logo_path ?? p.logo_path, "w92") });
+    }
+    return out;
   };
   return {
     link: r.link ?? null,
@@ -398,7 +436,8 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   const understood = parsed.understood.filter((u) => !u.startsWith("Not like "));
   const notUnderstood: string[] = [];
 
-  const [seeds, notLikeRaw, themeLookups] = await Promise.all([
+  const [canonList, seeds, notLikeRaw, themeLookups] = await Promise.all([
+    req.region ? getProviderList(req.region).catch(() => [] as Provider[]) : Promise.resolve([] as Provider[]),
     Promise.all(req.movies.map((id) => getMovieDetails(id, ["recommendations", "similar"]))),
     Promise.all(parsed.notLike.map(resolveTitle)),
     Promise.all(
@@ -407,6 +446,7 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       ),
     ),
   ]);
+  const canon: ProviderCanon = new Map(canonList.map((p) => [providerBaseName(p.provider_name), p]));
   const n = seeds.length;
   const seedTitles = seeds.map((m) => m.title);
   const seedFeatures = seeds.map(featuresOf);
@@ -527,7 +567,8 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   const boost = new Set(steering.boostGenreIds);
   const themeSet = new Set(themeIds);
   const sharedGenreSet = new Set(sharedGenres);
-  const detailLimit = steered || req.minImdb || req.minTmdb ? 60 : 45;
+  // Filters throw candidates away, so look at more of them.
+  const detailLimit = req.services?.length ? 80 : steered || req.minImdb || req.minTmdb ? 60 : 45;
 
   const pre = [...candidates.values()]
     .filter((c) => (c.summary.vote_count ?? 0) >= 30 && c.summary.release_date)
@@ -599,7 +640,7 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       return;
     }
     if (services.size) {
-      const streams = whereToWatch(d, req.region)?.stream ?? [];
+      const streams = whereToWatch(d, req.region, canon)?.stream ?? [];
       if (!streams.some((p) => services.has(p.id))) {
         filteredByServices++;
         return;
@@ -657,6 +698,11 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     if (!active.length) {
       const closest = sims.indexOf(Math.max(...sims));
       if (sims[closest] > 0) reasons.push(`Closest to ${seedTitles[closest]}`);
+    }
+
+    if (!reasons.length) {
+      const themes = thread.matched.filter((t) => t.category === "keyword").map((t) => t.label);
+      if (themes.length) reasons.push(`Shares ${joinList(themes.slice(0, 3))} with your pack`);
     }
 
     scored.push({ details: d, score, matched: thread.matched, reasons });
@@ -753,7 +799,7 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
         .map((t) => t.label),
       reasons: s.reasons,
       aiReason: aiReasons.get(d.id) ?? null,
-      watch: whereToWatch(d, req.region),
+      watch: whereToWatch(d, req.region, canon),
     };
   });
 

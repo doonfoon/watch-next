@@ -12,7 +12,7 @@ export const SAMPLE_PACKS: SamplePack[] = [
   { name: "Mind-benders", blurb: "Twisty, cerebral sci-fi", movies: [["Inception", "2010"], ["Memento", "2000"], ["Arrival", "2016"]] },
   { name: "Cozy Ghibli", blurb: "Soft, magical, warm", movies: [["Spirited Away", "2001"], ["My Neighbor Totoro", "1988"], ["Howl's Moving Castle", "2004"]] },
   { name: "Slow-burn dread", blurb: "Unease that builds", movies: [["The Shining", "1980"], ["Hereditary", "2018"], ["Get Out", "2017"]] },
-  { name: "Pure adrenaline", blurb: "Relentless action", movies: [["Mad Max: Fury Road", "2015"], ["John Wick", "2014"], ["The Raid", "2011"]] },
+  { name: "Pure adrenaline", blurb: "Relentless action", movies: [["Mad Max: Fury Road", "2015"], ["John Wick", "2014"], ["The Raid", "2012"]] },
   { name: "Late-night talkers", blurb: "Two people, one long night", movies: [["Before Sunrise", "1995"], ["Lost in Translation", "2003"], ["Her", "2013"]] },
   { name: "Lost in space", blurb: "Awe, silence, the void", movies: [["Interstellar", "2014"], ["2001: A Space Odyssey", "1968"], ["Gravity", "2013"]] },
   { name: "Whodunit", blurb: "Suspects in a room", movies: [["Knives Out", "2019"], ["Murder on the Orient Express", "1974"], ["Clue", "1985"]] },
