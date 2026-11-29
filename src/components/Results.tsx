@@ -52,13 +52,19 @@ export function ResultCard({
               {r.title}
             </div>
           )}
-          <span className="absolute left-2 top-2 rounded-full bg-night-950/85 px-2 py-0.5 text-xs font-bold text-amber-glow-300 ring-1 ring-amber-glow-400/30 backdrop-blur">
-            {r.score}%
+          <span
+            title={`${r.score}% match with what your pack shares`}
+            className="absolute left-2 top-2 rounded-full bg-night-950/85 px-2 py-0.5 text-[11px] font-bold text-amber-glow-300 ring-1 ring-amber-glow-400/30 backdrop-blur"
+          >
+            {r.score}% match
           </span>
           {r.imdbRating !== null && (
-            <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-night-950/85 px-2 py-0.5 text-xs font-semibold text-mist-100 ring-1 ring-white/10 backdrop-blur">
+            <span
+              title={`IMDb rating: ${r.imdbRating.toFixed(1)} out of 10`}
+              className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-night-950/85 px-2 py-0.5 text-[11px] font-semibold text-mist-100 ring-1 ring-white/10 backdrop-blur"
+            >
               <StarIcon className="h-3 w-3 text-amber-glow-400" />
-              {r.imdbRating.toFixed(1)}
+              <span className="text-mist-400">IMDb</span> {r.imdbRating.toFixed(1)}
             </span>
           )}
         </div>
@@ -221,6 +227,18 @@ export function MovieDrawer({
             </div>
           </div>
 
+          <button
+            onClick={onAddToPack}
+            disabled={inPack || packFull}
+            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-glow-400 px-5 py-3 font-semibold text-night-950 transition hover:bg-amber-glow-300 disabled:cursor-not-allowed disabled:bg-night-700 disabled:text-mist-400"
+          >
+            {inPack ? <CheckIcon className="h-4 w-4" /> : <PlusIcon className="h-4 w-4" />}
+            {inPack ? "Already in your pack" : packFull ? "Pack is full (5): remove one to add this" : "Add to pack & hunt"}
+          </button>
+          {!inPack && !packFull && (
+            <p className="mt-1.5 text-center text-xs text-mist-500">Adds it to your pack and finds more like the new mix.</p>
+          )}
+
           <div className="mt-5 flex flex-wrap gap-2 text-sm">
             <span className="rounded-full bg-amber-glow-400/15 px-3 py-1 font-semibold text-amber-glow-200 ring-1 ring-amber-glow-400/30">
               {r.score}% match
@@ -330,14 +348,6 @@ export function MovieDrawer({
           )}
 
           <div className="mt-7 flex flex-col gap-3">
-            <button
-              onClick={onAddToPack}
-              disabled={inPack || packFull}
-              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-glow-400 px-5 py-3 font-semibold text-night-950 transition hover:bg-amber-glow-300 disabled:cursor-not-allowed disabled:bg-night-700 disabled:text-mist-400"
-            >
-              {inPack ? <CheckIcon className="h-4 w-4" /> : <PlusIcon className="h-4 w-4" />}
-              {inPack ? "In your pack" : packFull ? "Pack is full (5)" : "Add to pack"}
-            </button>
             <div className="grid grid-cols-3 gap-2 text-sm">
               {[
                 { href: r.letterboxdUrl, label: "Letterboxd" },

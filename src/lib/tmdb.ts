@@ -142,6 +142,9 @@ export async function getPersonMovies(personId: number, role: "Director" | "Writ
 export async function discover(opts: {
   keywordIds?: number[];
   genreIds?: number[];
+  /** Require every genre/keyword instead of any of them. */
+  genresAll?: boolean;
+  keywordsAll?: boolean;
   withoutGenreIds?: number[];
   minYear?: number;
   maxYear?: number;
@@ -151,8 +154,8 @@ export async function discover(opts: {
   maxVotes?: number;
 }): Promise<MovieSummary[]> {
   const data = await tmdb<Paged<MovieSummary>>("/discover/movie", {
-    with_keywords: opts.keywordIds?.join("|"), // "|" = OR
-    with_genres: opts.genreIds?.join("|"),
+    with_keywords: opts.keywordIds?.join(opts.keywordsAll ? "," : "|"), // "," = AND, "|" = OR
+    with_genres: opts.genreIds?.join(opts.genresAll ? "," : "|"),
     without_genres: opts.withoutGenreIds?.join(","),
     "primary_release_date.gte": opts.minYear ? `${opts.minYear}-01-01` : undefined,
     "primary_release_date.lte": opts.maxYear ? `${opts.maxYear}-12-31` : undefined,

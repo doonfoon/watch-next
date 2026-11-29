@@ -37,6 +37,8 @@ export interface RecommendRequest {
   movies: number[];
   /** Trait ids the user switched off. */
   disabledTraits?: string[];
+  /** Trait ids every result must have ("must-haves"). */
+  requiredTraits?: string[];
   /** Free text for "like these, but…", e.g. "shorter, not like Tenet". Parsed by rules (src/lib/modifiers.ts). */
   modifier?: string;
   minImdb?: number;
@@ -99,8 +101,8 @@ export interface RecommendResponse {
 
 /** Relative importance of each kind of shared trait. */
 const CATEGORY_WEIGHT: Record<TraitCategory, number> = {
-  genre: 1,
-  keyword: 1.6, // the "vibe": themes, moods, settings
+  genre: 1.5,
+  keyword: 1.5, // the "vibe": themes, moods, settings
   director: 1.3,
   writer: 1,
   cast: 0.7,
@@ -115,6 +117,8 @@ const RERANK_LIMIT = 30;
 const MIN_TMDB_VOTES = 50;
 /** Minimum common-thread score (0–1) for a result when the picks share something. */
 const MIN_THREAD = 0.15;
+/** How hard to mark down a movie missing the genres most of the pack shares (0–1). */
+const CORE_GENRE_PENALTY = 0.45;
 
 // ---------------------------------------------------------------------------
 // Feature extraction
@@ -377,6 +381,67 @@ export function describeThread(active: Trait[]): string | null {
   return sentence.charAt(0).toUpperCase() + sentence.slice(1) + ".";
 }
 
+/**
+ * A specific "why" for a card, e.g. "Crime + comedy + dark comedy, like all 3 picks · neo-noir + hitman, like Fargo".
+ * Clause 1: the shared traits it matches (and which pick they come from).
+ * Clause 2: themes it shares with one particular pick, even ones the rest of the pack doesn't have.
+ */
+function traitReason(
+  matched: Trait[],
+  f: Features,
+  seedFeatures: Features[],
+  seedTitles: string[],
+): string | null {
+  const order: TraitCategory[] = ["genre", "keyword", "era", "language"];
+  const pool = matched
+    .filter((t) => order.includes(t.category)) // people get their own lines
+    .sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category) || b.count - a.count);
+  const clauses: string[] = [];
+  const mentioned = new Set<string>();
+  const fmt = (labels: string[]) => {
+    const s = labels.join(" + ");
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  };
+
+  let firstSeed = "";
+  if (pool.length) {
+    // The pick that explains the most shared traits.
+    let bestTraits: Trait[] = [];
+    for (const title of seedTitles) {
+      const ts = pool.filter((t) => t.movies.includes(title));
+      if (ts.length > bestTraits.length) {
+        firstSeed = title;
+        bestTraits = ts;
+      }
+    }
+    const shown = bestTraits.slice(0, 3);
+    shown.forEach((t) => mentioned.add(t.label.toLowerCase()));
+    const whole = shown.every((t) => t.count === t.total) && seedTitles.length > 1;
+    if (whole) firstSeed = "";
+    clauses.push(
+      `${fmt(shown.map((t) => (t.category === "genre" ? t.label.toLowerCase() : t.label)))}, like ${
+        whole ? `all ${seedTitles.length} picks` : firstSeed
+      }`,
+    );
+  }
+
+  // Themes shared with a single pick.
+  const cand = f.keyword.filter((k) => !META_KEYWORDS.has(k.name.toLowerCase()) && !mentioned.has(k.name.toLowerCase()));
+  let best = { title: "", labels: [] as string[] };
+  seedFeatures.forEach((sf, i) => {
+    const ids = new Set(sf.keyword.map((k) => String(k.id)));
+    const labels = cand.filter((k) => ids.has(String(k.id))).map((k) => k.name.toLowerCase());
+    const better = labels.length > best.labels.length || (labels.length === best.labels.length && seedTitles[i] !== firstSeed);
+    if (labels.length && better) best = { title: seedTitles[i], labels };
+  });
+  if (best.labels.length) {
+    const labels = best.labels.slice(0, 2).join(" + ");
+    clauses.push(`${clauses.length ? labels : fmt(best.labels.slice(0, 2))}, like ${best.title}`);
+  }
+
+  return clauses.slice(0, 2).join(" · ") || null;
+}
+
 // ---------------------------------------------------------------------------
 // Where to watch
 // ---------------------------------------------------------------------------
@@ -499,6 +564,12 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     notes.push("These movies don’t have much in common, so results match any of them.");
   }
   const activeOf = (c: TraitCategory) => active.filter((t) => t.category === c);
+  const requiredIds = new Set(req.requiredTraits ?? []);
+  const required = active.filter((t) => requiredIds.has(t.id));
+  // Genres most of the pack shares ("Comedy in 2 of 3") define the vibe. A "but…" request can override them.
+  const coreGenres = activeOf("genre").filter(
+    (t) => t.count >= Math.max(2, Math.ceil(n / 2)) && !steering.avoidGenreIds.includes(traitKey(t)),
+  );
 
   // ---- 2. Gather candidates ---------------------------------------------
   type Candidate = { summary: MovieSummary; recHits: Set<string>; sourceHits: number };
@@ -542,6 +613,24 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     ...activeOf("writer").map((t) => safe(getPersonMovies(traitKey(t), "Writing"))),
     sharedKeywords.length ? safe(discover({ keywordIds: sharedKeywords, genreIds: sharedGenres, ...eraLimits })) : none,
     sharedGenres.length && era ? safe(discover({ genreIds: sharedGenres, ...eraLimits })) : none,
+    // Movies with all of the core genres, so "crime comedies" finds comedies.
+    coreGenres.length > 1 || (coreGenres.length && sharedKeywords.length)
+      ? safe(discover({ genreIds: coreGenres.map(traitKey), genresAll: true, keywordIds: sharedKeywords, ...eraLimits }))
+      : none,
+    coreGenres.length > 1 ? safe(discover({ genreIds: coreGenres.map(traitKey), genresAll: true, ...eraLimits })) : none,
+    // Must-haves: everything required, together.
+    required.some((t) => t.category === "genre" || t.category === "keyword")
+      ? safe(
+          discover({
+            genreIds: required.filter((t) => t.category === "genre").map(traitKey),
+            genresAll: true,
+            keywordIds: required.filter((t) => t.category === "keyword").map(traitKey),
+            keywordsAll: true,
+            ...eraLimits,
+          }),
+        )
+      : none,
+    ...required.filter((t) => t.category === "director").map((t) => safe(getPersonMovies(traitKey(t), "Director"))),
     ...(steered
       ? [
           themeIds.length ? safe(discover({ ...limits, keywordIds: themeIds, genreIds: steerGenres })) : none,
@@ -568,7 +657,7 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   const themeSet = new Set(themeIds);
   const sharedGenreSet = new Set(sharedGenres);
   // Filters throw candidates away, so look at more of them.
-  const detailLimit = req.services?.length ? 80 : steered || req.minImdb || req.minTmdb ? 60 : 45;
+  const detailLimit = req.services?.length || required.length ? 80 : steered || req.minImdb || req.minTmdb ? 60 : 45;
 
   const pre = [...candidates.values()]
     .filter((c) => (c.summary.vote_count ?? 0) >= 30 && c.summary.release_date)
@@ -579,12 +668,20 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       const g = c.summary.genre_ids ?? [];
       const votes = c.summary.vote_count ?? 0;
       const genreHit = sharedGenreSet.size ? g.filter((id) => sharedGenreSet.has(id)).length / sharedGenreSet.size : 0;
+      const coreHit = coreGenres.length && coreGenres.every((t) => g.includes(traitKey(t))) ? 2 : 0;
       const steerHit = boost.size ? g.filter((id) => boost.has(id)).length / boost.size : 0;
       const obscure = steering.preferObscure && votes < 3000 ? 1.5 : 0;
       // Being recommended from several picks is the strongest "fits the group" signal.
       return {
         c,
-        pre: c.recHits.size * 2.5 + c.sourceHits * 0.5 + genreHit * 2 + steerHit * 3 + obscure + Math.log10(votes + 1) / 4,
+        pre:
+          c.recHits.size * 2.5 +
+          c.sourceHits * 0.5 +
+          genreHit * 2 +
+          coreHit +
+          steerHit * 3 +
+          obscure +
+          Math.log10(votes + 1) / 4,
       };
     })
     .sort((a, b) => b.pre - a.pre)
@@ -629,6 +726,7 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
   }
   let filteredByRating = 0;
   let filteredByServices = 0;
+  let filteredByRequired = 0;
   const services = new Set(req.region ? (req.services ?? []) : []);
   let scored: Scored[] = [];
   details.forEach((d, i) => {
@@ -648,6 +746,10 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     }
 
     const f = featuresOf(d);
+    if (required.some((t) => matchTrait(t, f, d.release_date) < 1)) {
+      filteredByRequired++;
+      return;
+    }
     const recHits = pre[i].c.recHits;
     const thread = threadScore(active, f, d.release_date);
     // Must share some of the common thread, not just be recommended from one pick.
@@ -683,10 +785,18 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     if (steerParts.length) parts.push([0.4, steer]);
     const totalW = parts.reduce((a, [w]) => a + w, 0);
     const penalty = avoidProfiles.length ? notLikePenalty(f, d.id) : 0;
-    const score = (parts.reduce((a, [w, v]) => a + w * v, 0) / totalW) * (1 - 0.6 * penalty) * 100;
+    // Missing a genre most of the pack shares (e.g. not a comedy when 2 of 3 picks are) costs a lot.
+    const genreIds = new Set(f.genre.map((g) => Number(g.id)));
+    const coreTotal = coreGenres.reduce((a, t) => a + t.count, 0);
+    const coreMissing = coreGenres.filter((t) => !genreIds.has(traitKey(t))).reduce((a, t) => a + t.count, 0);
+    const corePenalty = coreTotal ? CORE_GENRE_PENALTY * (coreMissing / coreTotal) : 0;
+    const score =
+      (parts.reduce((a, [w, v]) => a + w * v, 0) / totalW) * (1 - 0.6 * penalty) * (1 - corePenalty) * 100;
 
-    // Explanations.
+    // Explanations: lead with the specific traits it shares, and with which pick.
     const reasons: string[] = [];
+    const traitLine = traitReason(thread.matched, f, seedFeatures, seedTitles);
+    if (traitLine) reasons.push(traitLine);
     if (themeHit) reasons.push(`About ${themeHit.name}`);
     for (const t of thread.matched.filter((t) => ["director", "writer"].includes(t.category)).slice(0, 2)) {
       reasons.push(`${t.category === "director" ? "Directed" : "Written"} by ${t.label}, like ${list(t.movies, 2)}`);
@@ -698,11 +808,6 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     if (!active.length) {
       const closest = sims.indexOf(Math.max(...sims));
       if (sims[closest] > 0) reasons.push(`Closest to ${seedTitles[closest]}`);
-    }
-
-    if (!reasons.length) {
-      const themes = thread.matched.filter((t) => t.category === "keyword").map((t) => t.label);
-      if (themes.length) reasons.push(`Shares ${joinList(themes.slice(0, 3))} with your pack`);
     }
 
     scored.push({ details: d, score, matched: thread.matched, reasons });
@@ -766,6 +871,13 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       }
       kept.push(s);
     }
+  }
+  if (filteredByRequired) {
+    notes.push(
+      `${filteredByRequired} match${filteredByRequired === 1 ? " was" : "es were"} missing a must-have, so ${
+        filteredByRequired === 1 ? "it was" : "they were"
+      } hidden.`,
+    );
   }
   if (filteredByServices) {
     notes.push(

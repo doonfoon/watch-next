@@ -27,6 +27,9 @@ export async function POST(req: Request) {
   if (movies.length < MIN_MOVIES) {
     return NextResponse.json({ error: `Pick at least ${MIN_MOVIES} movies` }, { status: 400 });
   }
+  const requiredTraits = Array.isArray(body.requiredTraits)
+    ? body.requiredTraits.filter((x): x is string => typeof x === "string").slice(0, 20)
+    : [];
   const disabledTraits = Array.isArray(body.disabledTraits)
     ? body.disabledTraits.filter((x): x is string => typeof x === "string").slice(0, 50)
     : [];
@@ -35,6 +38,7 @@ export async function POST(req: Request) {
     const response = await recommend({
       movies,
       disabledTraits,
+      requiredTraits,
       modifier: typeof body.modifier === "string" ? body.modifier.slice(0, MAX_MODIFIER) : undefined,
       minImdb: rating(body.minImdb, 10),
       minTmdb: rating(body.minTmdb, 10),

@@ -25,6 +25,8 @@ interface HuntParams {
   minImdb: number;
   minTmdb: number;
   disabled: string[];
+  /** Must-have trait ids; defaults to the current ones. */
+  required?: string[];
 }
 
 const keyOf = (picks: Movie[]) => picks.map((p) => p.id).join(",");
@@ -35,6 +37,9 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
   const [minImdb, setMinImdb] = useState(0);
   const [minTmdb, setMinTmdb] = useState(0);
   const [disabled, setDisabled] = useState<string[]>([]);
+  const [required, setRequired] = useState<string[]>([]);
+  const requiredRef = useRef(required);
+  requiredRef.current = required;
   const [data, setData] = useState<RecommendResponse | null>(null);
   const [huntedKey, setHuntedKey] = useState("");
   const [loading, setLoading] = useState(false);
@@ -80,6 +85,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
           body: JSON.stringify({
             movies: p.picks.map((m) => m.id),
             disabledTraits: p.disabled,
+            requiredTraits: p.required ?? requiredRef.current,
             modifier: p.modifier,
             minImdb: features.imdb ? p.minImdb : undefined,
             minTmdb: p.minTmdb,
@@ -99,6 +105,8 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
         if (p.minImdb) q.set("imdb", String(p.minImdb));
         if (p.minTmdb) q.set("tmdb", String(p.minTmdb));
         if (p.disabled.length) q.set("off", p.disabled.join(","));
+        const need = p.required ?? requiredRef.current;
+        if (need.length) q.set("need", need.join(","));
         window.history.replaceState(null, "", `?${q}`);
       } catch (e) {
         if (id === requestId.current) setError((e as Error).message);
@@ -118,6 +126,8 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
     const imdb = Number(q.get("imdb")) || 0;
     const tmdb = Number(q.get("tmdb")) || 0;
     const off = (q.get("off") ?? "").split(",").filter(Boolean);
+    const need = (q.get("need") ?? "").split(",").filter(Boolean);
+    setRequired(need);
     setModifier(but);
     setMinImdb(IMDB_OPTIONS.includes(imdb) ? imdb : 0);
     setMinTmdb(TMDB_OPTIONS.includes(tmdb) ? tmdb : 0);
@@ -129,7 +139,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
         if (!res.ok) throw new Error(json.error);
         const restored: Movie[] = json.results;
         setPicks(restored);
-        hunt({ picks: restored, modifier: but, minImdb: imdb, minTmdb: tmdb, disabled: off }, { scroll: false });
+        hunt({ picks: restored, modifier: but, minImdb: imdb, minTmdb: tmdb, disabled: off, required: need }, { scroll: false });
       } catch {
         setError("Couldn't load that shared pack.");
       }
@@ -146,15 +156,29 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
 
   function startHunt() {
     // A new pack has new shared traits, so start with all of them switched on.
-    const off = keyOf(picks) === huntedKey ? disabled : [];
+    const same = keyOf(picks) === huntedKey;
+    const off = same ? disabled : [];
+    const need = same ? required : [];
     setDisabled(off);
-    hunt({ picks, modifier, minImdb, minTmdb, disabled: off });
+    setRequired(need);
+    hunt({ picks, modifier, minImdb, minTmdb, disabled: off, required: need });
   }
 
-  function toggleTrait(id: string) {
-    const off = disabled.includes(id) ? disabled.filter((x) => x !== id) : [...disabled, id];
+  /** Tap cycles a trait: normal → must-have → ignored → normal. */
+  function cycleTrait(id: string) {
+    let need = required;
+    let off = disabled;
+    if (required.includes(id)) {
+      need = required.filter((x) => x !== id);
+      off = [...disabled, id];
+    } else if (disabled.includes(id)) {
+      off = disabled.filter((x) => x !== id);
+    } else {
+      need = [...required, id];
+    }
+    setRequired(need);
     setDisabled(off);
-    hunt({ picks, modifier, minImdb, minTmdb, disabled: off }, { scroll: false });
+    hunt({ picks, modifier, minImdb, minTmdb, disabled: off, required: need }, { scroll: false });
   }
 
   function startOver() {
@@ -164,6 +188,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
     setMinImdb(0);
     setMinTmdb(0);
     setDisabled([]);
+    setRequired([]);
     setData(null);
     setHuntedKey("");
     setError(null);
@@ -192,7 +217,8 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
       setPicks(movies);
       setModifier("");
       setDisabled([]);
-      hunt({ picks: movies, modifier: "", minImdb, minTmdb, disabled: [] });
+      setRequired([]);
+      hunt({ picks: movies, modifier: "", minImdb, minTmdb, disabled: [], required: [] });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -303,19 +329,9 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
         {picks.length === 0 && !data && (
           <>
             <section aria-labelledby="samples-title" className="mt-12">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 id="samples-title" className="font-display text-xl font-semibold text-mist-50">
-                  Not sure where to start? <span className="text-mist-400">Borrow a pack.</span>
-                </h2>
-                <button
-                  onClick={shuffle}
-                  disabled={loadingPack !== null}
-                  className="group inline-flex items-center gap-2 rounded-xl bg-amber-glow-400/15 px-4 py-2 text-sm font-semibold text-amber-glow-200 ring-1 ring-amber-glow-400/40 transition hover:bg-amber-glow-400/25 disabled:cursor-wait"
-                >
-                  <DiceIcon className="h-4 w-4 transition duration-500 group-hover:rotate-180" />
-                  Surprise me
-                </button>
-              </div>
+              <h2 id="samples-title" className="font-display text-xl font-semibold text-mist-50">
+                Not sure where to start? <span className="text-mist-400">Borrow a pack, or hit Random pack.</span>
+              </h2>
               <ul className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {(showAllPacks ? SAMPLE_PACKS : SAMPLE_PACKS.slice(0, 6)).map((p) => (
                   <li key={p.name}>
@@ -417,7 +433,14 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                 </div>
               )}
 
-              {data && <Traits traits={data.traits} summary={data.summary} disabled={disabled} onToggle={toggleTrait} busy={loading} />}
+              {data && <Traits
+                  traits={data.traits}
+                  summary={data.summary}
+                  disabled={disabled}
+                  required={required}
+                  onToggle={cycleTrait}
+                  busy={loading}
+                />}
 
               <div>
                 <div className="flex flex-wrap items-end justify-between gap-3">
@@ -525,9 +548,16 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
           region={watchPrefs.region}
           packFull={full}
           onAddToPack={() => {
-            addPick({ id: selected.id, title: selected.title, year: selected.year, poster: selected.poster });
-            showToast(`${selected.title} joined your pack`);
+            const movie = { id: selected.id, title: selected.title, year: selected.year, poster: selected.poster };
+            if (picks.length >= MAX_PACK || picks.some((p) => p.id === movie.id)) return;
+            const next = [...picks, movie];
+            setPicks(next);
+            // A new pack has new shared traits, so start fresh.
+            setDisabled([]);
+            setRequired([]);
+            showToast(`${selected.title} joined your pack. Hunting…`);
             setSelected(null);
+            hunt({ picks: next, modifier, minImdb, minTmdb, disabled: [], required: [] });
           }}
         />
       )}
