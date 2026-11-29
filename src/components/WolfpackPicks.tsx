@@ -356,11 +356,19 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                 Wolfpack <span className="text-amber-glow-400">Picks</span>
               </span>
             </Link>
-            {appMode === "pack" && picks.length > 0 && (
-              <button onClick={startOver} className="text-sm text-mist-400 transition hover:text-mist-50">
-                New hunt
-              </button>
-            )}
+            <div className="flex items-center gap-4">
+              {appMode === "pack" && picks.length > 0 && (
+                <button onClick={startOver} className="text-sm text-mist-400 transition hover:text-mist-50">
+                  New hunt
+                </button>
+              )}
+              <Link
+                href="/games"
+                className="rounded-full border border-amber-glow-400/40 bg-amber-glow-400/10 px-3 py-1.5 text-sm font-semibold text-amber-glow-200 transition hover:bg-amber-glow-400/20"
+              >
+                🎲 Daily games
+              </Link>
+            </div>
           </header>
 
           <div

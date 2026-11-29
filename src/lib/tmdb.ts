@@ -24,6 +24,8 @@ export interface CastMember {
   name: string;
   character?: string;
   order: number;
+  profile_path?: string | null;
+  popularity?: number;
 }
 
 export interface CrewMember {
@@ -71,6 +73,8 @@ export interface RegionProviders {
 export interface MovieDetails extends MovieSummary {
   genres: Genre[];
   runtime?: number;
+  revenue?: number;
+  budget?: number;
   imdb_id?: string | null;
   keywords?: { keywords: Keyword[] };
   credits?: { cast: CastMember[]; crew: CrewMember[] };
