@@ -14,6 +14,8 @@ import { useWatchPrefs, WatchButton, WatchSettings } from "./WatchSettings";
 import { MAX_EXCLUDE, useSeen } from "./seen";
 import { useLetterboxd } from "./letterboxd";
 import { LetterboxdButton, LetterboxdImport } from "./LetterboxdImport";
+import { ModeMenu, ModeSwitch, type HuntMode } from "./ModeMenu";
+import { SwipeHunt } from "./SwipeHunt";
 import type { Movie, Recommendation, RecommendResponse } from "./types";
 
 const STEPS = [
@@ -63,6 +65,28 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
   const lbRef = useRef(lb);
   lbRef.current = lb;
   const [lbOpen, setLbOpen] = useState(false);
+  const [mode, setModeState] = useState<HuntMode>("grid");
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  // Bumped on every finished hunt so Swipe hunt starts a fresh deck.
+  const [huntVersion, setHuntVersion] = useState(0);
+  const setMode = useCallback((m: HuntMode) => {
+    setModeState(m);
+    try {
+      localStorage.setItem("wolfpack:mode:v1", m);
+    } catch {}
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("pack")) {
+      url.searchParams.set("mode", m);
+      window.history.replaceState(null, "", url);
+    }
+  }, []);
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("wolfpack:mode:v1");
+      if (saved === "grid" || saved === "swipe") setModeState(saved);
+    } catch {}
+  }, []);
   const lbAtOpen = useRef("");
   const [watchPrefs, setWatchPrefs] = useWatchPrefs();
   const [watchOpen, setWatchOpen] = useState(false);
@@ -120,6 +144,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
         if (!res.ok) throw new Error(json.error ?? "Something went wrong");
         setData(json);
         setHuntedKey(keyOf(p.picks));
+        setHuntVersion((v) => v + 1);
 
         // Keep the URL shareable.
         const q = new URLSearchParams({ pack: keyOf(p.picks) });
@@ -129,6 +154,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
         if (p.disabled.length) q.set("off", p.disabled.join(","));
         const need = p.required ?? requiredRef.current;
         if (need.length) q.set("need", need.join(","));
+        q.set("mode", modeRef.current);
         window.history.replaceState(null, "", `?${q}`);
       } catch (e) {
         if (id === requestId.current) setError((e as Error).message);
@@ -149,6 +175,8 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
     const tmdb = Number(q.get("tmdb")) || 0;
     const off = (q.get("off") ?? "").split(",").filter(Boolean);
     const need = (q.get("need") ?? "").split(",").filter(Boolean);
+    const sharedMode = q.get("mode");
+    if (sharedMode === "grid" || sharedMode === "swipe") setModeState(sharedMode);
     setRequired(need);
     setModifier(but);
     setMinImdb(IMDB_OPTIONS.includes(imdb) ? imdb : 0);
@@ -268,8 +296,9 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
 
   const seenIds = new Set(seenStore.seen.map((m) => m.id));
   const visible = data ? data.results.filter((r) => !seenIds.has(r.id)).slice(0, RESULTS_SHOWN) : [];
+  // Swipe hunt gets the whole deck (spares included), minus anything seen or already in the pack.
+  const deck = data ? data.results.filter((r) => !seenIds.has(r.id) && !picks.some((p) => p.id === r.id)) : [];
 
-  const huntLabel = loading ? "Hunting…" : stale || !data ? "Start the hunt" : "Hunt again";
 
   return (
     <div className="relative pb-28 sm:pb-0">
@@ -438,17 +467,18 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                 </div>
               }
             />
-            <div className="mt-5 hidden items-center gap-4 sm:flex">
-              <button
-                onClick={startHunt}
-                disabled={!ready || loading}
-                className="group inline-flex items-center gap-2.5 rounded-2xl bg-amber-glow-400 px-7 py-3.5 font-display text-lg font-semibold text-night-950 shadow-lg shadow-amber-glow-500/20 transition hover:bg-amber-glow-300 hover:shadow-amber-glow-500/30 disabled:cursor-not-allowed disabled:bg-night-700 disabled:text-mist-500 disabled:shadow-none"
-              >
-                <PawPrint className="h-5 w-5 transition group-hover:rotate-12" />
-                {huntLabel}
-              </button>
-              {!ready && <span className="text-sm text-mist-400">Add at least {MIN_PACK} movies.</span>}
-              {stale && !loading && <span className="text-sm text-amber-glow-300/90">Your pack changed.</span>}
+            <div className="mt-6">
+              <ModeMenu
+                mode={mode}
+                disabled={!ready}
+                loading={loading}
+                onPick={(m) => {
+                  setMode(m);
+                  startHunt();
+                }}
+              />
+              {!ready && <p className="mt-2 text-sm text-mist-400">Add at least {MIN_PACK} movies to start.</p>}
+              {stale && !loading && <p className="mt-2 text-sm text-amber-glow-300/90">Your pack changed. Pick a mode to hunt again.</p>}
             </div>
           </section>
         )}
@@ -484,8 +514,13 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
               <div>
                 <div className="flex flex-wrap items-end justify-between gap-3">
                   <div>
+                    {data && (
+                      <div className="mb-3">
+                        <ModeSwitch mode={mode} onChange={setMode} />
+                      </div>
+                    )}
                     <h2 className="font-display text-3xl font-bold text-mist-50">
-                      {loading ? "On the trail…" : `Tracked down ${visible.length}`}
+                      {loading ? "On the trail…" : mode === "swipe" ? "Swipe hunt" : `Tracked down ${visible.length}`}
                     </h2>
                     {data && !loading && (data.understood.length > 0 || data.notUnderstood.length > 0) && (
                       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-sm">
@@ -507,7 +542,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                       </p>
                     ))}
                   </div>
-                  {data && !loading && visible.length > 0 && (
+                  {data && !loading && visible.length > 0 && mode === "grid" && (
                     <button
                       onClick={share}
                       className="inline-flex items-center gap-2 rounded-xl border border-white/10 px-3.5 py-2 text-sm text-mist-200 transition hover:border-white/25 hover:text-mist-50"
@@ -519,11 +554,43 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
 
                 <div className={`mt-6 transition-opacity ${loading && data ? "opacity-40" : ""}`}>
                   {loading && <LoadingTrail />}
-                  {loading && !data && <ResultsSkeleton />}
-                  {data && visible.length === 0 && !loading && (
+                  {loading && !data && mode === "grid" && <ResultsSkeleton />}
+                  {mode === "swipe" && data && !loading && (deck.length ? (
+                    <SwipeHunt
+                      key={huntVersion}
+                      results={deck}
+                      myServices={watchPrefs.services}
+                      onSeen={markSeen}
+                      onDetails={(r) => setSelected(r)}
+                      onBrowse={() => setMode("grid")}
+                      onShare={async (text) => {
+                        try {
+                          await navigator.clipboard.writeText(`${text} ${window.location.href}`);
+                          showToast("Copied. Send it to your pack!");
+                        } catch {
+                          showToast("Couldn't copy. Copy the address bar instead.");
+                        }
+                      }}
+                      imdb={
+                        features.imdb
+                          ? {
+                              value: minImdb,
+                              options: IMDB_OPTIONS,
+                              onChange: (v) => {
+                                setMinImdb(v);
+                                hunt({ picks, modifier, minImdb: v, minTmdb, disabled }, { scroll: false });
+                              },
+                            }
+                          : undefined
+                      }
+                    />
+                  ) : (
+                    <EmptyTrail hasFilters={Boolean(modifier.trim() || minImdb || minTmdb)} />
+                  ))}
+                  {mode === "grid" && data && visible.length === 0 && !loading && (
                     <EmptyTrail hasFilters={Boolean(modifier.trim() || minImdb || minTmdb)} />
                   )}
-                  {data && visible.length > 0 && (
+                  {mode === "grid" && data && visible.length > 0 && (
                     <ul className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 lg:grid-cols-4">
                       {visible.map((r, i) => (
                         <ResultCard
@@ -537,7 +604,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                       ))}
                     </ul>
                   )}
-                  {data && !loading && (
+                  {data && !loading && mode === "grid" && (
                     <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-5 text-sm text-mist-500">
                       <span>
                         {seenStore.seen.length
@@ -599,8 +666,8 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
         </div>
       </footer>
 
-      {/* ---- Mobile action bar ------------------------------------------ */}
-      {picks.length > 0 && (
+      {/* ---- Mobile action bar (hidden while swiping so it doesn't cover the controls) ---- */}
+      {picks.length > 0 && !(mode === "swipe" && data && !stale && !loading) && (
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-night-900/90 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-md sm:hidden">
           <div className="flex items-center gap-3">
             <div className="flex -space-x-2">

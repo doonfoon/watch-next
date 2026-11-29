@@ -85,6 +85,8 @@ export interface Recommendation {
   imdbUrl: string | null;
   letterboxdUrl: string;
   trailerUrl: string | null;
+  /** Genres, themes and director, used by Swipe hunt to learn from keeps and passes. */
+  tags: string[];
   score: number; // 0–100
   matched: string[]; // labels of shared traits this movie has
   reasons: string[];
@@ -944,6 +946,14 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       imdbUrl: d.imdb_id ? `https://www.imdb.com/title/${d.imdb_id}/` : null,
       letterboxdUrl: `https://letterboxd.com/tmdb/${d.id}/`,
       trailerUrl: trailerUrl(d),
+      tags: [
+        ...d.genres.map((g) => `genre:${g.name}`),
+        ...(d.keywords?.keywords ?? [])
+          .filter((k) => !META_KEYWORDS.has(k.name.toLowerCase()))
+          .slice(0, 12)
+          .map((k) => `theme:${k.name}`),
+        ...(d.credits?.crew ?? []).filter((c) => c.job === "Director").map((c) => `director:${c.name}`),
+      ],
       score: Math.round(Math.min(100, finalScore.get(d.id) ?? s.score)),
       matched: s.matched
         .filter((t) => !["director", "writer", "cast"].includes(t.category))

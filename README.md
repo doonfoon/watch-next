@@ -5,6 +5,10 @@ Pick 2–5 movies you're in the mood for (3 works best). Wolfpack Picks works ou
 common** (genres, themes and vibe, directors, writers, cast, era, language) and finds movies that
 share that thread, not just ones similar to one of them.
 
+- **Pick how to hunt:** a mode menu with **Browse the pack** (all 24 matches) and **Swipe hunt**
+  (one movie at a time: keep or pass, and each swipe re-ranks the rest by genre, themes and
+  director). A round ends at 3 keeps, after 8 swipes once you've kept one, or at 12, with
+  "Tonight's kill" and **Lock it in**. Pack night is listed as coming soon.
 - **What they have in common:** shown as tags before the results. Switch off anything you don't
   care about ("ignore the era") and the results update.
 - **"Like these, but…":** "funnier", "under 2 hours", "not in English", "from the 80s",
@@ -87,7 +91,7 @@ src/app/api/letterboxd/route.ts GET /api/letterboxd?user=NAME (public diary feed
 src/app/api/providers/route.ts GET  /api/providers?region=US (streaming services list)
 src/app/api/movies/route.ts   GET  /api/movies?ids=... (restores shared links)
 src/components/WolfpackPicks.tsx  the page: hero, pack, refine, results, share
-src/components/{SearchBox,Pack,Refine,Traits,Results}.tsx  UI pieces
+src/components/{SearchBox,Pack,Refine,Traits,Results,ModeMenu,SwipeHunt}.tsx  UI pieces
 src/components/art.tsx        hand-drawn SVG: wolf logo, howling wolf, night scene
 ```
 
