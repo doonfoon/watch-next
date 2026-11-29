@@ -470,7 +470,7 @@ function traitReason(
 // ---------------------------------------------------------------------------
 
 /** Canonical service per base name ("Netflix"), from the country's provider list. */
-type ProviderCanon = Map<string, Provider>;
+export type ProviderCanon = Map<string, Provider>;
 
 function whereToWatch(d: MovieDetails, region: string | undefined, canon: ProviderCanon): WhereToWatch | null {
   const r = region ? d["watch/providers"]?.results?.[region] : undefined;
@@ -495,6 +495,57 @@ function whereToWatch(d: MovieDetails, region: string | undefined, canon: Provid
     buy: map(r.buy),
   };
 }
+
+/** One result card, in the shape the UI expects. Shared by the pack hunt and the Swipe hunt deck. */
+export function buildCard(
+  d: MovieDetails,
+  x: {
+    score: number;
+    reasons: string[];
+    matched?: string[];
+    aiReason?: string | null;
+    imdbRating: number | null;
+    watch: WhereToWatch | null;
+  },
+): Recommendation {
+  return {
+    id: d.id,
+    title: d.title,
+    year: year(d.release_date),
+    poster: posterUrl(d.poster_path, "w342"),
+    backdrop: posterUrl(d.backdrop_path, "w780"),
+    overview: d.overview ?? "",
+    runtime: d.runtime || null,
+    genres: d.genres.map((g) => g.name),
+    tmdbRating: d.vote_count ? Math.round((d.vote_average ?? 0) * 10) / 10 : null,
+    imdbRating: x.imdbRating,
+    imdbUrl: d.imdb_id ? `https://www.imdb.com/title/${d.imdb_id}/` : null,
+    letterboxdUrl: `https://letterboxd.com/tmdb/${d.id}/`,
+    trailerUrl: trailerUrl(d),
+    tags: [
+      ...d.genres.map((g) => `genre:${g.name}`),
+      ...(d.keywords?.keywords ?? [])
+        .filter((k) => !META_KEYWORDS.has(k.name.toLowerCase()))
+        .slice(0, 12)
+        .map((k) => `theme:${k.name}`),
+      ...(d.credits?.crew ?? []).filter((c) => c.job === "Director").map((c) => `director:${c.name}`),
+    ],
+    score: Math.round(Math.max(0, Math.min(100, x.score))),
+    matched: x.matched ?? [],
+    reasons: x.reasons,
+    aiReason: x.aiReason ?? null,
+    watch: x.watch,
+  };
+}
+
+/** The country's provider list, keyed by base service name ("Netflix"). */
+export async function providerCanon(region: string | undefined): Promise<ProviderCanon> {
+  if (!region) return new Map();
+  const list = await getProviderList(region).catch(() => [] as Provider[]);
+  return new Map(list.map((p) => [providerBaseName(p.provider_name), p]));
+}
+
+export { whereToWatch, META_KEYWORDS };
 
 /** Look up a "not like …" title on TMDB. */
 async function resolveTitle(title: string): Promise<MovieDetails | null> {
@@ -930,39 +981,16 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     notes.push(`${filteredByRating} match${filteredByRating === 1 ? " was" : "es were"} hidden by your rating filters.`);
   }
 
-  const results: Recommendation[] = kept.map((s) => {
-    const d = s.details;
-    return {
-      id: d.id,
-      title: d.title,
-      year: year(d.release_date),
-      poster: posterUrl(d.poster_path, "w342"),
-      backdrop: posterUrl(d.backdrop_path, "w780"),
-      overview: d.overview ?? "",
-      runtime: d.runtime || null,
-      genres: d.genres.map((g) => g.name),
-      tmdbRating: d.vote_count ? Math.round((d.vote_average ?? 0) * 10) / 10 : null,
-      imdbRating: imdb.get(d.id) ?? null,
-      imdbUrl: d.imdb_id ? `https://www.imdb.com/title/${d.imdb_id}/` : null,
-      letterboxdUrl: `https://letterboxd.com/tmdb/${d.id}/`,
-      trailerUrl: trailerUrl(d),
-      tags: [
-        ...d.genres.map((g) => `genre:${g.name}`),
-        ...(d.keywords?.keywords ?? [])
-          .filter((k) => !META_KEYWORDS.has(k.name.toLowerCase()))
-          .slice(0, 12)
-          .map((k) => `theme:${k.name}`),
-        ...(d.credits?.crew ?? []).filter((c) => c.job === "Director").map((c) => `director:${c.name}`),
-      ],
-      score: Math.round(Math.min(100, finalScore.get(d.id) ?? s.score)),
-      matched: s.matched
-        .filter((t) => !["director", "writer", "cast"].includes(t.category))
-        .map((t) => t.label),
+  const results: Recommendation[] = kept.map((s) =>
+    buildCard(s.details, {
+      score: finalScore.get(s.details.id) ?? s.score,
+      matched: s.matched.filter((t) => !["director", "writer", "cast"].includes(t.category)).map((t) => t.label),
       reasons: s.reasons,
-      aiReason: aiReasons.get(d.id) ?? null,
-      watch: whereToWatch(d, req.region, canon),
-    };
-  });
+      aiReason: aiReasons.get(s.details.id) ?? null,
+      imdbRating: imdb.get(s.details.id) ?? null,
+      watch: whereToWatch(s.details, req.region, canon),
+    }),
+  );
 
   return { traits, summary: describeThread(active), results, notes, understood, notUnderstood };
 }

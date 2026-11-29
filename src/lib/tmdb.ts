@@ -172,6 +172,10 @@ export async function discover(opts: {
   minRuntime?: number;
   language?: string;
   maxVotes?: number;
+  minVotes?: number;
+  /** TMDB sort, e.g. "vote_count.desc" (default), "vote_average.desc", "popularity.desc". */
+  sortBy?: string;
+  page?: number;
 }): Promise<MovieSummary[]> {
   const data = await tmdb<Paged<MovieSummary>>("/discover/movie", {
     with_keywords: opts.keywordIds?.join(opts.keywordsAll ? "," : "|"), // "," = AND, "|" = OR
@@ -183,10 +187,10 @@ export async function discover(opts: {
     "with_runtime.gte": opts.minRuntime,
     with_original_language: opts.language,
     "vote_count.lte": opts.maxVotes,
-    sort_by: "vote_count.desc",
+    sort_by: opts.sortBy ?? "vote_count.desc",
     include_adult: "false",
-    "vote_count.gte": 100,
-    page: 1,
+    "vote_count.gte": opts.minVotes ?? 100,
+    page: opts.page ?? 1,
   });
   return data.results;
 }

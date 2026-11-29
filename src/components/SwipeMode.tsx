@@ -1,0 +1,301 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { PawPrint } from "./art";
+import { StarIcon } from "./icons";
+import { SwipeHunt } from "./SwipeHunt";
+import type { Recommendation } from "./types";
+
+/** TMDB movie genres offered as starting points (TV Movie left out). */
+const GENRE_CHOICES: { id: number; name: string; emoji: string }[] = [
+  { id: 28, name: "Action", emoji: "💥" },
+  { id: 12, name: "Adventure", emoji: "🧭" },
+  { id: 16, name: "Animation", emoji: "✏️" },
+  { id: 35, name: "Comedy", emoji: "😂" },
+  { id: 80, name: "Crime", emoji: "🕵️" },
+  { id: 99, name: "Documentary", emoji: "🎥" },
+  { id: 18, name: "Drama", emoji: "🎭" },
+  { id: 10751, name: "Family", emoji: "🏡" },
+  { id: 14, name: "Fantasy", emoji: "🐉" },
+  { id: 36, name: "History", emoji: "📜" },
+  { id: 27, name: "Horror", emoji: "🔪" },
+  { id: 10402, name: "Music", emoji: "🎸" },
+  { id: 9648, name: "Mystery", emoji: "🔍" },
+  { id: 10749, name: "Romance", emoji: "💘" },
+  { id: 878, name: "Sci-fi", emoji: "🚀" },
+  { id: 53, name: "Thriller", emoji: "😰" },
+  { id: 10752, name: "War", emoji: "🎖️" },
+  { id: 37, name: "Western", emoji: "🤠" },
+];
+
+const ERA_CHOICES: { id: "" | "classic" | "8090" | "2000s" | "recent"; label: string }[] = [
+  { id: "", label: "Any era" },
+  { id: "classic", label: "Classics" },
+  { id: "8090", label: "80s & 90s" },
+  { id: "2000s", label: "2000s" },
+  { id: "recent", label: "Recent" },
+];
+
+/** What the page shares with Swipe hunt: filters, the seen list, Letterboxd and helpers. */
+export interface SwipeContext {
+  imdbEnabled: boolean;
+  imdbOptions: number[];
+  region: string;
+  services: number[] | undefined; // only set when "only show what I can stream" is on
+  myServices: number[];
+  excludeIds: () => number[];
+  excludeTitles: () => string[] | undefined;
+  seenIds: Set<number>;
+  onSeen: (r: Recommendation) => void;
+  onDetails: (r: Recommendation) => void;
+  onShare: (text: string) => void;
+  /** Where to watch + Letterboxd buttons, rendered by the page. */
+  filterButtons: React.ReactNode;
+}
+
+export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
+  const [genres, setGenres] = useState<number[]>([]);
+  const [era, setEra] = useState<(typeof ERA_CHOICES)[number]["id"]>("");
+  const [minImdb, setMinImdb] = useState(0);
+  const [deck, setDeck] = useState<Recommendation[] | null>(null);
+  const [notes, setNotes] = useState<string[]>([]);
+  const [session, setSession] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [tailoring, setTailoring] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const reqId = useRef(0);
+  const deckRef = useRef<Recommendation[]>([]);
+  deckRef.current = deck ?? [];
+
+  const genreNames = genres.map((g) => GENRE_CHOICES.find((c) => c.id === g)!.name);
+
+  function toggleGenre(id: number) {
+    setGenres((gs) => (gs.includes(id) ? gs.filter((g) => g !== id) : [...gs, id].slice(-2)));
+  }
+
+  async function start(imdb = minImdb) {
+    const id = ++reqId.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/deck", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          genres,
+          era: era || undefined,
+          minImdb: ctx.imdbEnabled ? imdb : undefined,
+          region: ctx.region,
+          services: ctx.services,
+          exclude: ctx.excludeIds(),
+          excludeTitles: ctx.excludeTitles(),
+        }),
+      });
+      const json = await res.json();
+      if (id !== reqId.current) return;
+      if (!res.ok) throw new Error(json.error ?? "Couldn't deal a deck");
+      setDeck(json.results);
+      setNotes(json.notes ?? []);
+      setSession((s) => s + 1);
+    } catch (e) {
+      if (id === reqId.current) setError((e as Error).message);
+    } finally {
+      if (id === reqId.current) setLoading(false);
+    }
+  }
+
+  /**
+   * After two keeps, use them as a mini-pack: ask the recommender for movies like them
+   * (still in the chosen genres) and slip those into the deck, boosted so they come up next.
+   */
+  async function tailor(keptIds: number[]) {
+    if (keptIds.length < 2) return;
+    setTailoring(true);
+    try {
+      const res = await fetch("/api/recommend", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          movies: keptIds.slice(-5),
+          requiredTraits: genres.map((g) => `genre:${g}`),
+          minImdb: ctx.imdbEnabled ? minImdb : undefined,
+          region: ctx.region,
+          services: ctx.services,
+          exclude: [...ctx.excludeIds(), ...deckRef.current.map((r) => r.id)],
+          excludeTitles: ctx.excludeTitles(),
+          limit: 16,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) return;
+      const fresh: Recommendation[] = (json.results ?? []).map((r: Recommendation) => ({
+        ...r,
+        score: Math.min(100, r.score + 8),
+      }));
+      setDeck((d) => {
+        const have = new Set((d ?? []).map((r) => r.id));
+        return [...(d ?? []), ...fresh.filter((r) => !have.has(r.id))];
+      });
+    } finally {
+      setTailoring(false);
+    }
+  }
+
+  // ---- Setup ------------------------------------------------------------------
+  if (!deck) {
+    return (
+      <section className="animate-rise" aria-labelledby="swipe-setup-title">
+        <div className="rounded-3xl border border-white/[0.07] bg-night-850/70 p-5 sm:p-6">
+          <h2 id="swipe-setup-title" className="font-display text-2xl font-semibold text-mist-50">
+            What are you in the mood for?
+          </h2>
+          <p className="mt-1 text-sm text-mist-400">
+            Pick a genre (or two), then swipe. We learn from every keep and pass, and name tonight&apos;s pick.
+          </p>
+
+          <div className="mt-5 flex flex-wrap gap-2" role="group" aria-label="Genres">
+            <button
+              onClick={() => setGenres([])}
+              aria-pressed={genres.length === 0}
+              className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition ${
+                genres.length === 0
+                  ? "border-amber-glow-400/70 bg-amber-glow-400/15 text-amber-glow-200"
+                  : "border-white/10 text-mist-300 hover:border-white/25 hover:text-mist-50"
+              }`}
+            >
+              🎲 Anything
+            </button>
+            {GENRE_CHOICES.map((g) => {
+              const on = genres.includes(g.id);
+              return (
+                <button
+                  key={g.id}
+                  onClick={() => toggleGenre(g.id)}
+                  aria-pressed={on}
+                  className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition ${
+                    on
+                      ? "border-amber-glow-400/70 bg-amber-glow-400/15 text-amber-glow-200"
+                      : "border-white/10 text-mist-300 hover:border-white/25 hover:text-mist-50"
+                  }`}
+                >
+                  <span aria-hidden="true">{g.emoji}</span> {g.name}
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-xs text-mist-500">
+            {genres.length === 2
+              ? `Movies that are both ${genreNames[0].toLowerCase()} and ${genreNames[1].toLowerCase()}.`
+              : "Pick up to two to combine them, e.g. Comedy + Horror."}
+          </p>
+
+          <div className="mt-5 flex flex-wrap items-center gap-2" role="group" aria-label="Era">
+            {ERA_CHOICES.map((e) => (
+              <button
+                key={e.id || "any"}
+                onClick={() => setEra(e.id)}
+                aria-pressed={era === e.id}
+                className={`rounded-full px-3 py-1 text-sm transition ${
+                  era === e.id ? "bg-mist-100 font-semibold text-night-950" : "text-mist-400 hover:text-mist-100"
+                }`}
+              >
+                {e.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-5">
+            {ctx.imdbEnabled && (
+              <label className="inline-flex items-center gap-2 rounded-xl border border-white/10 px-3 py-2 text-sm text-mist-200">
+                <StarIcon className="h-3.5 w-3.5 text-amber-glow-400" />
+                Min IMDb
+                <select
+                  value={minImdb}
+                  onChange={(e) => setMinImdb(Number(e.target.value))}
+                  className="appearance-none bg-transparent font-semibold text-mist-50 outline-none"
+                >
+                  {ctx.imdbOptions.map((v) => (
+                    <option key={v} value={v} className="bg-night-900">
+                      {v ? `${v}+` : "Any"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {ctx.filterButtons}
+          </div>
+
+          <button
+            onClick={() => start()}
+            disabled={loading}
+            className="mt-6 inline-flex items-center gap-2.5 rounded-2xl bg-amber-glow-400 px-7 py-3.5 font-display text-lg font-semibold text-night-950 shadow-lg shadow-amber-glow-500/20 transition hover:bg-amber-glow-300 disabled:cursor-wait disabled:opacity-70"
+          >
+            <PawPrint className="h-5 w-5" />
+            {loading ? "Dealing the deck…" : "Start swiping"}
+          </button>
+          {error && <p className="mt-3 text-sm text-red-300">{error}</p>}
+        </div>
+      </section>
+    );
+  }
+
+  // ---- Swiping ------------------------------------------------------------------
+  const visible = deck.filter((r) => !ctx.seenIds.has(r.id));
+  return (
+    <section aria-label="Swipe hunt" className="animate-rise">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-mist-400">Hunting</span>
+          {(genreNames.length ? genreNames : ["anything"]).map((n) => (
+            <span key={n} className="rounded-full bg-amber-glow-400/10 px-2.5 py-0.5 font-semibold text-amber-glow-200 ring-1 ring-amber-glow-400/25">
+              {n}
+            </span>
+          ))}
+          {era && <span className="rounded-full bg-white/5 px-2.5 py-0.5 text-mist-200 ring-1 ring-white/10">{ERA_CHOICES.find((e) => e.id === era)!.label}</span>}
+          {tailoring && <span className="text-xs text-mist-500">Learning from your keeps…</span>}
+        </div>
+        <button onClick={() => setDeck(null)} className="text-sm text-mist-400 underline-offset-4 hover:text-mist-100 hover:underline">
+          Change genre
+        </button>
+      </div>
+      {notes.map((n) => (
+        <p key={n} className="-mt-3 mb-4 text-sm text-mist-500">
+          {n}
+        </p>
+      ))}
+      {visible.length ? (
+        <SwipeHunt
+          key={session}
+          results={visible}
+          myServices={ctx.myServices}
+          onSeen={ctx.onSeen}
+          onDetails={ctx.onDetails}
+          onBrowse={() => setDeck(null)}
+          browseLabel="Change genre"
+          onShare={ctx.onShare}
+          showMatch={false}
+          onKeep={(_, keptIds) => tailor(keptIds)}
+          imdb={
+            ctx.imdbEnabled
+              ? {
+                  value: minImdb,
+                  options: ctx.imdbOptions,
+                  onChange: (v) => {
+                    setMinImdb(v);
+                    start(v);
+                  },
+                }
+              : undefined
+          }
+        />
+      ) : (
+        <div className="rounded-3xl border border-white/[0.07] bg-night-850/70 p-8 text-center">
+          <p className="text-mist-300">Nothing left in this deck. Try another genre or loosen your filters.</p>
+          <button onClick={() => setDeck(null)} className="mt-4 rounded-xl bg-amber-glow-400 px-5 py-2.5 font-semibold text-night-950">
+            Change genre
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}

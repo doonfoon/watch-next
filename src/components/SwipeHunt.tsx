@@ -38,8 +38,16 @@ export function SwipeHunt({
   onBrowse,
   onShare,
   imdb,
+  onKeep,
+  showMatch = true,
+  browseLabel = "Browse all matches",
 }: {
   results: Recommendation[];
+  /** Called after each keep with every kept id so far (used to fetch tailored cards). */
+  onKeep?: (r: Recommendation, keptIds: number[]) => void;
+  /** Hide the % match badge (it means little before the viewer has kept anything). */
+  showMatch?: boolean;
+  browseLabel?: string;
   myServices: number[];
   /** Min IMDb rating control, shown in the swipe header when IMDb ratings are available. */
   imdb?: { value: number; options: number[]; onChange: (v: number) => void };
@@ -104,7 +112,11 @@ export function SwipeHunt({
         for (const t of r.tags ?? []) out[t] = (out[t] ?? 0) + (dir === "right" ? 1 : -0.7);
         return out;
       });
-      if (dir === "right") setKept((k) => [...k, r.id]);
+      if (dir === "right") {
+        const next = [...kept, r.id];
+        setKept(next);
+        onKeep?.(r, next);
+      }
       setDecided((d) => [...d, r.id]);
       setFlying(null);
       setDx(0);
@@ -145,7 +157,7 @@ export function SwipeHunt({
               </button>
             )}
             <button onClick={onBrowse} className="rounded-xl border border-white/10 px-5 py-2.5 text-mist-200 hover:border-white/25">
-              Browse all matches
+              {browseLabel}
             </button>
           </div>
         </div>
@@ -280,9 +292,8 @@ export function SwipeHunt({
           </div>
         )}
         <p className="mt-6 text-center text-sm text-mist-500">
-          Want the full list?{" "}
           <button onClick={onBrowse} className="text-mist-300 underline-offset-4 hover:underline">
-            Browse all matches
+            {browseLabel}
           </button>
         </p>
       </div>
@@ -291,7 +302,14 @@ export function SwipeHunt({
 
   // ---- Swiping ----------------------------------------------------------------
   if (!current) {
-    return <p className="text-center text-mist-400">No movies left to swipe. Try browsing all matches.</p>;
+    return (
+      <p className="text-center text-mist-400">
+        No movies left to swipe.{" "}
+        <button onClick={onBrowse} className="text-mist-200 underline-offset-4 hover:underline">
+          {browseLabel}
+        </button>
+      </p>
+    );
   }
 
   const offset = flying ? (flying === "right" ? 640 : -640) : dx;
@@ -379,9 +397,11 @@ export function SwipeHunt({
               <div className="flex h-full items-center justify-center p-6 text-center font-display text-2xl text-mist-300">{current.title}</div>
             )}
             <div className="absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-night-850 to-transparent" />
-            <span className="absolute left-3 top-3 rounded-full bg-night-950/85 px-2.5 py-1 text-xs font-bold text-amber-glow-300 ring-1 ring-amber-glow-400/30 backdrop-blur">
-              {current.score}% match
-            </span>
+            {showMatch && (
+              <span className="absolute left-3 top-3 rounded-full bg-night-950/85 px-2.5 py-1 text-xs font-bold text-amber-glow-300 ring-1 ring-amber-glow-400/30 backdrop-blur">
+                {current.score}% match
+              </span>
+            )}
             {current.imdbRating !== null && (
               <span className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-full bg-night-950/85 px-2.5 py-1 text-xs font-semibold text-mist-100 ring-1 ring-white/10 backdrop-blur">
                 <StarIcon className="h-3 w-3 text-amber-glow-400" /> <span className="text-mist-400">IMDb</span> {current.imdbRating.toFixed(1)}
