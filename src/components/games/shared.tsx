@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState, type ReactNode } from "react";
 import { normalizeTitle } from "@/lib/titles";
 import type { DailyMovie } from "@/lib/daily";
 
@@ -15,9 +16,9 @@ export interface GameResult {
 }
 
 export const GAMES: { id: GameId; emoji: string; name: string; blurb: string }[] = [
-  { id: "cast", emoji: "🎭", name: "Cast Reveal", blurb: "Actors appear one at a time, least famous first. Name the movie early." },
+  { id: "cast", emoji: "🎭", name: "Cast Reveal", blurb: "Actors appear one at a time, least famous first. Name the movie in as few as you can." },
   { id: "year", emoji: "🎯", name: "Year Dart", blurb: "Slide to the year each poster came out. Closer means more points." },
-  { id: "pixel", emoji: "🧩", name: "Pixel Poster", blurb: "A blocky poster sharpens every few seconds. Guess it fast." },
+  { id: "pixel", emoji: "🧩", name: "Pixel Poster", blurb: "A blocky poster gets sharper with every guess. Fewer guesses, more points." },
   { id: "hl", emoji: "🎬", name: "Higher or Lower", blurb: "Pick the higher-rated, longer, older or bigger earner. One miss ends it." },
 ];
 
@@ -48,3 +49,50 @@ export function AnswerCard({ movie, solved, line }: { movie: DailyMovie; solved:
     </div>
   );
 }
+
+/** Animate a number toward its target (ease-out). */
+export function useCountUp(target: number, ms = 450, initial?: number): number {
+  const [shown, setShown] = useState(initial ?? target);
+  useEffect(() => {
+    const from = shown;
+    if (from === target) return;
+    const start = performance.now();
+    let raf = 0;
+    const step = (t: number) => {
+      const k = Math.min(1, (t - start) / ms);
+      setShown(Math.round(from + (target - from) * (1 - Math.pow(1 - k, 3))));
+      if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target, ms]);
+  return shown;
+}
+
+/** A small labelled stat, e.g. "Round 2/5". The value pops when it changes. */
+export function Stat({ label, children, accent = false }: { label: string; children: ReactNode; accent?: boolean }) {
+  return (
+    <div className="rounded-xl border border-white/[0.07] bg-night-850/70 px-3 py-1.5">
+      <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-mist-500">{label}</div>
+      <div className={`font-display text-lg font-semibold leading-tight tabular-nums ${accent ? "text-amber-glow-300" : "text-mist-50"}`}>{children}</div>
+    </div>
+  );
+}
+
+/** Crossed-out wrong guesses. */
+export function WrongGuesses({ titles }: { titles: string[] }) {
+  if (!titles.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5" aria-label="Wrong guesses">
+      {titles.map((w, i) => (
+        <span key={i} className="animate-pop rounded-full bg-red-500/10 px-2.5 py-0.5 text-xs text-red-300 line-through ring-1 ring-red-400/25">
+          {w}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export const ghostButton =
+  "rounded-xl border border-white/10 px-3.5 py-2 text-sm text-mist-200 transition hover:border-white/25 hover:text-mist-50 active:scale-95 disabled:opacity-40";

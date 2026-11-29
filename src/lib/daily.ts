@@ -17,6 +17,8 @@ export interface CastRevealPuzzle {
   answer: DailyMovie;
   /** Least famous first, the star last. */
   cast: { name: string; character: string | null; photo: string | null }[];
+  /** Extra clues once every actor is showing, weakest first. */
+  hints: { genres: string[]; year: number; director: string | null };
 }
 
 export interface YearDartRound {
@@ -115,6 +117,11 @@ export async function buildDaily(date: string): Promise<DailyPuzzle> {
       castReveal = {
         answer: toDaily(d),
         cast: cast.reverse().map((c) => ({ name: c.name, character: c.character || null, photo: posterUrl(c.profile_path, "w185") })),
+        hints: {
+          genres: (d.genres ?? []).slice(0, 3).map((g) => g.name),
+          year: toDaily(d).year,
+          director: d.credits?.crew?.find((c) => c.job === "Director")?.name ?? null,
+        },
       };
       break;
     }
@@ -127,7 +134,7 @@ export async function buildDaily(date: string): Promise<DailyPuzzle> {
   const pixelPoster = { answer: toDaily(pix), poster: posterUrl(pix.poster_path, "w500")! };
 
   // Higher or Lower: 10 pairs, rotating categories; box office only when both have it.
-  const hlFilms = await Promise.all(take(20).map((m) => getMovieDetails(m.id).catch(() => null)));
+  const hlFilms = await Promise.all(take(26).map((m) => getMovieDetails(m.id).catch(() => null)));
   const ok = hlFilms.filter((d): d is MovieDetails => d !== null);
   const cats: HlCategory[] = ["rating", "year", "runtime", "revenue"];
   const value = (d: MovieDetails, c: HlCategory) =>

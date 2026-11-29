@@ -48,12 +48,12 @@ Built with Next.js (App Router) + TypeScript + Tailwind, using data from [TMDB](
 
 `/games` has four quick movie games, the same for everyone each day (UTC), numbered from Daily #1 on 2026-11-29:
 
-- 🎭 **Cast Reveal**: the top-billed cast appears least famous first; name the movie in as few actors as you can.
+- 🎭 **Cast Reveal**: the top-billed cast appears least famous first; name the movie in as few actors as you can. Still stuck? Hints: genre, year, director, then the character names.
 - 🎯 **Year Dart**: five posters; slide to the release year. Up to 5,000 points each, 25,000 total.
-- 🧩 **Pixel Poster**: a blocky poster sharpens every 5 seconds (or after a wrong guess). Faster is worth more, up to 1,000.
+- 🧩 **Pixel Poster**: a blocky poster gets sharper after each wrong guess (or when you ask). Seven looks, from 1,000 points down to 100.
 - 🎬 **Higher or Lower**: ten pairs: higher rating, came out first, longer, or bigger box office. One miss ends the run.
 
-Puzzles come from `/api/daily` (`src/lib/daily.ts`): a seeded random pick from TMDB's ~200 most-voted movies, so every visitor gets the same set. Progress is saved in the browser (`wolfpack:daily:<date>`), and the end screen copies a shareable score card.
+Puzzles come from `/api/daily` (`src/lib/daily.ts`): a seeded random pick from TMDB's ~200 most-voted movies, so every visitor gets the same set. Progress is saved in the browser (`wolfpack:daily:<date>`), and the end screen shows an overall score out of 100 and copies a shareable score card.
 
 ## Getting started
 

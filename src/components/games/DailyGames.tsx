@@ -8,7 +8,7 @@ import { CastReveal } from "./CastReveal";
 import { HigherLower } from "./HigherLower";
 import { PixelPoster } from "./PixelPoster";
 import { YearDart } from "./YearDart";
-import { GAMES, type GameId, type GameResult } from "./shared";
+import { GAMES, useCountUp, type GameId, type GameResult } from "./shared";
 
 type Results = Partial<Record<GameId, GameResult>>;
 const storeKey = (date: string) => `wolfpack:daily:${date}`;
@@ -45,12 +45,62 @@ function useCountdown() {
   return left;
 }
 
+/** 0–100: the average of the four games. */
+export const packScore = (results: Results) => Math.round((GAMES.reduce((a, g) => a + (results[g.id]?.ratio ?? 0), 0) / GAMES.length) * 100);
+
+const rank = (score: number) =>
+  score >= 85 ? { title: "Alpha wolf", emoji: "👑" } : score >= 65 ? { title: "Pack hunter", emoji: "🐺" } : score >= 40 ? { title: "Lone wolf", emoji: "🌙" } : { title: "Pup", emoji: "🐾" };
+
 export function shareText(p: { number: number }, results: Results): string {
+  const score = packScore(results);
   const lines = GAMES.map((g) => {
     const r = results[g.id];
     return `${g.emoji} ${g.name} · ${r ? r.label : "skipped"}`;
   });
-  return [`🐺 Wolfpack Daily #${p.number}`, ...lines, "wolfpackpicks.vercel.app/games"].join("\n");
+  return [`🐺 Wolfpack Daily #${p.number} · ${score}/100 ${rank(score).emoji}`, ...lines, "wolfpackpicks.vercel.app/games"].join("\n");
+}
+
+function ScoreRing({ score }: { score: number }) {
+  const shown = useCountUp(score, 1200, 0);
+  const r = 52;
+  const c = 2 * Math.PI * r;
+  const { title, emoji } = rank(score);
+  return (
+    <div className="flex items-center gap-5">
+      <div className="relative h-32 w-32 flex-none">
+        <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
+          <circle cx="60" cy="60" r={r} fill="none" stroke="rgb(255 255 255 / 0.08)" strokeWidth="10" />
+          <circle
+            cx="60"
+            cy="60"
+            r={r}
+            fill="none"
+            stroke="url(#ring)"
+            strokeWidth="10"
+            strokeLinecap="round"
+            strokeDasharray={c}
+            strokeDashoffset={c * (1 - shown / 100)}
+          />
+          <defs>
+            <linearGradient id="ring" x1="0" x2="1" y1="0" y2="1">
+              <stop offset="0" stopColor="#ffd27a" />
+              <stop offset="1" stopColor="#f5a524" />
+            </linearGradient>
+          </defs>
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <span className="font-display text-4xl font-bold tabular-nums text-mist-50">{shown}</span>
+          <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-mist-500">of 100</span>
+        </div>
+      </div>
+      <div>
+        <p className="text-xs font-semibold uppercase tracking-[0.16em] text-mist-500">Today you&apos;re a</p>
+        <p className="animate-rise font-display text-3xl font-bold text-amber-glow-300" style={{ animationDelay: "700ms" }}>
+          {emoji} {title}
+        </p>
+      </div>
+    </div>
+  );
 }
 
 export default function DailyGames() {
@@ -187,7 +237,11 @@ export default function DailyGames() {
             <p className="mt-4 text-mist-300">Same puzzles for everyone today. Play them back to back, then share your score with the pack.</p>
             <ul className="mt-6 space-y-2">
               {GAMES.map((g, k) => (
-                <li key={g.id} className="flex items-start gap-3 rounded-2xl border border-white/10 bg-night-850/60 p-3.5">
+                <li
+                  key={g.id}
+                  className="flex animate-card-in items-start gap-3 rounded-2xl border border-white/10 bg-night-850/60 p-3.5"
+                  style={{ animationDelay: `${150 + k * 90}ms` }}
+                >
                   <span className="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-night-700 text-xl">{g.emoji}</span>
                   <div>
                     <div className="font-display font-semibold text-mist-50">
@@ -214,10 +268,15 @@ export default function DailyGames() {
               <p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-glow-400">
                 Game {current + 1} of {GAMES.length}
               </p>
-              <h2 className="font-display text-3xl font-bold text-mist-50">
-                {game.emoji} {game.name}
-              </h2>
-              <p className="text-sm text-mist-400">{game.blurb}</p>
+              <div className="mt-1 flex items-center gap-3">
+                <span className="flex h-12 w-12 flex-none animate-pop items-center justify-center rounded-2xl bg-night-800 text-2xl ring-1 ring-white/10">
+                  {game.emoji}
+                </span>
+                <div>
+                  <h2 className="font-display text-3xl font-bold leading-tight text-mist-50">{game.name}</h2>
+                  <p className="text-sm text-mist-400">{game.blurb}</p>
+                </div>
+              </div>
             </div>
             {game.id === "cast" && <CastReveal puzzle={puzzle.castReveal} onDone={(r) => record("cast", r)} />}
             {game.id === "year" && <YearDart rounds={puzzle.yearDart} onDone={(r) => record("year", r)} />}
@@ -243,6 +302,9 @@ export default function DailyGames() {
           <section className="animate-rise">
             <p className="text-sm font-semibold uppercase tracking-[0.2em] text-amber-glow-400">Wolfpack Daily #{puzzle.number}</p>
             <h1 className="mt-2 font-display text-4xl font-bold text-mist-50">{allDone ? "That's a wrap 🐺" : "Today's score"}</h1>
+            <div className="mt-6 rounded-3xl border border-amber-glow-400/20 bg-gradient-to-br from-amber-glow-400/[0.08] to-transparent p-5">
+              <ScoreRing score={packScore(results)} />
+            </div>
             <ul className="mt-6 space-y-2">
               {GAMES.map((g, k) => {
                 const r = results[g.id];
@@ -250,7 +312,7 @@ export default function DailyGames() {
                   <li
                     key={g.id}
                     className="animate-card-in rounded-2xl border border-white/10 bg-night-850/70 p-4"
-                    style={{ animationDelay: `${k * 90}ms` }}
+                    style={{ animationDelay: `${300 + k * 110}ms` }}
                   >
                     <div className="flex items-center justify-between gap-3">
                       <span className="font-display font-semibold text-mist-50">
@@ -259,7 +321,10 @@ export default function DailyGames() {
                       <span className="text-right text-sm tabular-nums text-amber-glow-300">{r ? r.label : "not played"}</span>
                     </div>
                     <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-night-700">
-                      <div className="h-full rounded-full bg-gradient-to-r from-amber-glow-500 to-amber-glow-300" style={{ width: `${Math.round((r?.ratio ?? 0) * 100)}%` }} />
+                      <div
+                        className="h-full origin-left animate-[grow_0.9s_cubic-bezier(0.2,0.8,0.2,1)_both] rounded-full bg-gradient-to-r from-amber-glow-500 to-amber-glow-300"
+                        style={{ width: `${Math.round((r?.ratio ?? 0) * 100)}%`, animationDelay: `${450 + k * 110}ms` }}
+                      />
                     </div>
                     {r?.squares && <div className="mt-2 text-sm tracking-wider">{r.squares}</div>}
                   </li>

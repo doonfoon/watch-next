@@ -5,25 +5,25 @@
 import { useEffect, useRef, useState } from "react";
 import type { PixelPosterPuzzle } from "@/lib/daily";
 import { SearchBox } from "../SearchBox";
-import { AnswerCard, isCorrect, type GameResult } from "./shared";
+import { AnswerCard, ghostButton, isCorrect, Stat, useCountUp, WrongGuesses, type GameResult } from "./shared";
 
-/** Blocks across at each level; the last level is the full poster. */
-const LEVELS = [6, 10, 16, 26, 44, 0];
-const POINTS = [1000, 800, 600, 400, 250, 100];
-const STEP_MS = 5000;
-/** Extra time on the sharp poster before it counts as a miss. */
-const FINAL_MS = 15000;
+/** Blocks across at each guess; 0 is the full, sharp poster (last chance). */
+const LEVELS = [5, 8, 12, 18, 28, 44, 0];
+const POINTS = [1000, 850, 700, 550, 400, 250, 100];
+const LAST = LEVELS.length - 1;
 
+/** No clock: the poster only sharpens when you guess wrong or ask for a sharper look. */
 export function PixelPoster({ puzzle, onDone }: { puzzle: PixelPosterPuzzle; onDone: (r: GameResult) => void }) {
   const [level, setLevel] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [end, setEnd] = useState<{ solved: boolean; level: number } | null>(null);
   const [wrong, setWrong] = useState<string[]>([]);
-  const [tick, setTick] = useState(0); // restarts the countdown bar
+  const [shake, setShake] = useState(0);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const worth = useCountUp(end ? (end.solved ? POINTS[end.level] : 0) : POINTS[level]);
 
-  // Load the poster once. (Drawing a cross-origin image is fine; we never read pixels back.)
+  // Load once. Drawing a cross-origin image is fine: we never read pixels back.
   useEffect(() => {
     const img = new Image();
     img.onload = () => {
@@ -33,106 +33,109 @@ export function PixelPoster({ puzzle, onDone }: { puzzle: PixelPosterPuzzle; onD
     img.src = puzzle.poster;
   }, [puzzle.poster]);
 
-  // Draw the current level: render tiny, let CSS scale it up with crisp pixels.
+  // Draw tiny; CSS scales it up with crisp blocks. Smoothing on the way down averages each block's colour.
   useEffect(() => {
     const img = imgRef.current;
     const canvas = canvasRef.current;
-    if (!img || !canvas || !loaded) return;
-    const cols = LEVELS[level] || 0;
-    if (!cols) return;
-    const rows = Math.max(1, Math.round((cols * img.height) / img.width));
+    const cols = LEVELS[level];
+    if (!img || !canvas || !loaded || !cols) return;
     canvas.width = cols;
-    canvas.height = rows;
+    canvas.height = Math.max(1, Math.round((cols * img.height) / img.width));
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(img, 0, 0, cols, rows);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   }, [level, loaded]);
 
   function finish(solved: boolean, lvl: number) {
     setEnd({ solved, level: lvl });
-    setLevel(LEVELS.length - 1);
+    setLevel(LAST);
     const pts = solved ? POINTS[lvl] : 0;
     onDone({
-      label: solved ? `${pts.toLocaleString("en-US")} / 1,000 · level ${lvl + 1}/${LEVELS.length}` : "missed · 0 / 1,000",
+      label: solved ? `${pts.toLocaleString("en-US")} / 1,000` : "missed · 0 / 1,000",
       ratio: pts / 1000,
       squares: LEVELS.map((_, k) => (solved && k === lvl ? "🟩" : k < lvl || (!solved && k <= lvl) ? "⬛" : "⬜")).join(""),
     });
   }
 
-  // Sharpen on a timer; on the last level, run out the clock.
-  useEffect(() => {
-    if (!loaded || end) return;
-    const last = level === LEVELS.length - 1;
-    const t = setTimeout(() => (last ? finish(false, level) : setLevel((l) => l + 1)), last ? FINAL_MS : STEP_MS);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [level, loaded, end, tick]);
+  function sharpen() {
+    if (end) return;
+    if (level >= LAST) finish(false, level);
+    else setLevel((l) => l + 1);
+  }
 
-  const full = LEVELS[level] === 0;
-  const duration = level === LEVELS.length - 1 ? FINAL_MS : STEP_MS;
+  const full = LEVELS[level] === 0 || end !== null;
 
   return (
     <div>
-      <div className="flex items-center justify-between text-sm text-mist-400">
-        <span>
-          Sharpness <span className="font-semibold text-mist-100">{level + 1}</span> / {LEVELS.length}
-        </span>
-        <span>
-          Worth <span className="font-semibold tabular-nums text-amber-glow-300">{end ? (end.solved ? POINTS[end.level] : 0) : POINTS[level]}</span> pts
-        </span>
+      <div className="flex flex-wrap gap-2">
+        <Stat label="Guess">
+          {Math.min(level + 1, LEVELS.length)}
+          <span className="text-mist-500">/{LEVELS.length}</span>
+        </Stat>
+        <Stat label="Worth" accent>
+          {worth.toLocaleString("en-US")}
+        </Stat>
       </div>
 
-      <div className="mx-auto mt-4 w-56 sm:w-64">
-        <div className="relative aspect-[2/3] overflow-hidden rounded-2xl bg-night-800 shadow-xl shadow-black/50 ring-1 ring-white/10">
+      <div className="mx-auto mt-5 w-56 sm:w-64">
+        <div className="relative aspect-[2/3] overflow-hidden rounded-2xl bg-night-800 shadow-2xl shadow-black/60 ring-1 ring-white/10">
           {!loaded && <div className="absolute inset-0 animate-pulse bg-night-700" />}
           {full ? (
-            <img src={puzzle.poster} alt="" className="h-full w-full animate-fade-in object-cover" />
+            <img key="full" src={puzzle.poster} alt="" className="h-full w-full animate-sharpen object-cover" />
           ) : (
             <canvas
+              key={level}
               ref={canvasRef}
-              aria-label="Pixelated movie poster"
-              className="h-full w-full transition-opacity duration-300"
+              aria-label={`Pixelated movie poster, guess ${level + 1} of ${LEVELS.length}`}
+              className={`h-full w-full ${level > 0 ? "animate-sharpen" : "animate-fade-in"}`}
               style={{ imageRendering: "pixelated" }}
             />
           )}
+          {/* soft vignette so the blocks feel like a screen */}
+          <div className="pointer-events-none absolute inset-0 rounded-2xl shadow-[inset_0_0_40px_rgb(0_0_0/0.45)]" />
         </div>
-        {!end && loaded && (
-          <div className="mt-2 h-1 overflow-hidden rounded-full bg-night-700">
-            <div key={`${level}-${tick}`} className="h-full rounded-full bg-amber-glow-400" style={{ animation: `drain ${duration}ms linear forwards` }} />
-          </div>
-        )}
+
+        {/* sharpness pips */}
+        <div className="mt-3 flex justify-center gap-1.5" aria-hidden="true">
+          {LEVELS.map((_, k) => (
+            <span
+              key={k}
+              className={`h-1.5 rounded-full transition-all duration-300 ${
+                end && end.solved && k === end.level
+                  ? "w-6 bg-emerald-400"
+                  : k === level && !end
+                    ? "w-6 bg-amber-glow-400"
+                    : k < level || (end && k <= end.level)
+                      ? "w-3 bg-mist-500/60"
+                      : "w-3 bg-night-600"
+              }`}
+            />
+          ))}
+        </div>
       </div>
 
       {!end ? (
         <div className="mt-5">
-          <SearchBox
-            onPick={(m) => {
-              if (isCorrect(m, puzzle.answer)) return finish(true, level);
-              setWrong((w) => [...w, m.title]);
-              if (level < LEVELS.length - 1) {
-                setLevel((l) => l + 1);
-                setTick((t) => t + 1);
-              } else finish(false, level);
-            }}
-            inPack={[]}
-            full={false}
-            size="md"
-            placeholder="Name that poster…"
-          />
+          <div key={shake} className={shake ? "animate-shake" : ""}>
+            <SearchBox
+              onPick={(m) => {
+                if (isCorrect(m, puzzle.answer)) return finish(true, level);
+                setWrong((w) => [...w, m.title]);
+                setShake((s) => s + 1);
+                sharpen();
+              }}
+              inPack={[]}
+              full={false}
+              size="md"
+              placeholder={level === LAST ? "Last chance: name that poster…" : "Name that poster…"}
+            />
+          </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
-              {wrong.map((w, k) => (
-                <span key={k} className="rounded-full bg-red-500/10 px-2.5 py-0.5 text-xs text-red-300 line-through ring-1 ring-red-400/25">
-                  {w}
-                </span>
-              ))}
-            </div>
-            <button
-              onClick={() => finish(false, level)}
-              className="rounded-xl border border-white/10 px-3.5 py-2 text-sm text-mist-300 transition hover:border-white/25 active:scale-95"
-            >
-              Give up
+            <WrongGuesses titles={wrong} />
+            <button onClick={sharpen} className={`${ghostButton} ml-auto`}>
+              {level < LAST ? "Sharpen it 🔍" : "Give up"}
             </button>
           </div>
         </div>
@@ -141,7 +144,13 @@ export function PixelPoster({ puzzle, onDone }: { puzzle: PixelPosterPuzzle; onD
           <AnswerCard
             movie={puzzle.answer}
             solved={end.solved}
-            line={end.solved ? `Spotted at sharpness ${end.level + 1}! +${POINTS[end.level]}` : "The poster was…"}
+            line={
+              end.solved
+                ? end.level === 0
+                  ? `From ${LEVELS[0]} blocks?! +${POINTS[0].toLocaleString("en-US")} 🐺`
+                  : `Spotted on guess ${end.level + 1}! +${POINTS[end.level]}`
+                : "The poster was…"
+            }
           />
         </div>
       )}
