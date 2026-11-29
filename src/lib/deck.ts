@@ -76,6 +76,23 @@ function deckReason(d: MovieDetails, genreNames: string[]): string {
   return `${label}${dec ? ` ${dec}s` : ""}${genre}${themes.length ? ` · ${themes.join(" + ")}` : ""}`;
 }
 
+const OLD_BEFORE = 1960;
+const OLD_EVERY = 10;
+
+/** Keep the order, but let at most one pre-1960 film into each run of ten cards (at slot 6). */
+export function spaceOutOldies<T extends { release_date?: string }>(cards: T[]): T[] {
+  const isOld = (m: T) => Number(year(m.release_date)) < OLD_BEFORE;
+  const modern = cards.filter((m) => !isOld(m));
+  const old = cards.filter(isOld);
+  const out: T[] = [];
+  while (modern.length || old.length) {
+    const slot = out.length % OLD_EVERY;
+    if (old.length && (slot === 5 || !modern.length)) out.push(old.shift()!);
+    else out.push(modern.shift()!);
+  }
+  return out;
+}
+
 export async function genreDeck(req: DeckRequest): Promise<DeckResponse> {
   const notes: string[] = [];
   const genreIds = req.genres.filter((g) => GENRES.some((x) => x.id === g)).slice(0, 2);
@@ -127,8 +144,12 @@ export async function genreDeck(req: DeckRequest): Promise<DeckResponse> {
     }
   }
 
+  // Pre-1960 films are great but few people have seen them, so early on they teach us little about
+  // taste. Unless the viewer asked for classics, keep them to about one in every ten cards.
+  const ordered = req.era === "classic" ? dealt : spaceOutOldies(dealt);
+
   const want = Math.min(60, Math.max(10, req.limit ?? DECK_SIZE));
-  const details = await mapLimit(dealt.slice(0, Math.round(want * 1.6)), 8, (m) => getMovieDetails(m.id).catch(() => null));
+  const details = await mapLimit(ordered.slice(0, Math.round(want * 1.6)), 8, (m) => getMovieDetails(m.id).catch(() => null));
 
   const services = new Set(req.region ? (req.services ?? []) : []);
   // Only look up IMDb ratings when filtering by them; otherwise the page fetches ratings just for

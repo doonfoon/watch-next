@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ComponentType, type SVGProps } from "react";
+import { useEffect, useRef, useState, type ComponentType, type SVGProps } from "react";
 import { PawPrint } from "./art";
 import * as G from "./glyphs";
 import { DiceIcon, StarIcon } from "./icons";
@@ -83,7 +83,17 @@ export interface SwipeContext {
   filterButtons: React.ReactNode;
 }
 
-export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
+export function SwipeMode({
+  ctx,
+  resetSignal = 0,
+  onActive,
+}: {
+  ctx: SwipeContext;
+  /** Bump to send the viewer back to genre picking (the header's "New hunt"). */
+  resetSignal?: number;
+  /** Tells the page whether a swipe session is on screen. */
+  onActive?: (active: boolean) => void;
+}) {
   const [genres, setGenres] = useState<number[]>([]);
   const [era, setEra] = useState<(typeof ERA_CHOICES)[number]["id"]>("");
   const [minImdb, setMinImdb] = useState(0);
@@ -105,6 +115,13 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
   deckRef.current = deck ?? [];
 
   const genreNames = genres.map((g) => GENRE_CHOICES.find((c) => c.id === g)!.name);
+
+  useEffect(() => {
+    if (resetSignal) setDeck(null);
+  }, [resetSignal]);
+  useEffect(() => {
+    onActive?.(deck !== null);
+  }, [deck, onActive]);
 
   function toggleGenre(id: number) {
     setGenres((gs) => (gs.includes(id) ? gs.filter((g) => g !== id) : [...gs, id].slice(-2)));

@@ -259,3 +259,9 @@ export const GamesGlyph = (p: P) => (
     <rect x="13.5" y="13.5" width="7" height="7" rx="2" {...dot} />
   </svg>
 );
+export const RestartGlyph = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9" />
+    <path d="M4.5 4.5V9H9" />
+  </svg>
+);

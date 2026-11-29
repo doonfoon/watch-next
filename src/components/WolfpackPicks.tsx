@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { NightScene, PawPrint, WolfHead } from "./art";
-import { GamesGlyph } from "./glyphs";
+import { GamesGlyph, RestartGlyph } from "./glyphs";
 import { ArrowRightIcon, DiceIcon, ShareIcon } from "./icons";
 import { randomPack, SAMPLE_PACKS, type SamplePack } from "./packs";
 import { MAX_PACK, MIN_PACK, Pack } from "./Pack";
@@ -226,6 +226,16 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
     hunt({ picks, modifier, minImdb, minTmdb, disabled: off, required: need }, { scroll: false });
   }
 
+  const [swipeReset, setSwipeReset] = useState(0);
+  const [swipeActive, setSwipeActive] = useState(false);
+  const canStartOver = appMode === "swipe" ? swipeActive : picks.length > 0;
+  function newHunt() {
+    if (appMode === "swipe") {
+      setSwipeReset((n) => n + 1);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } else startOver();
+  }
+
   function startOver() {
     requestId.current++;
     setPicks([]);
@@ -357,10 +367,13 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
                 Wolfpack <span className="text-amber-glow-400">Picks</span>
               </span>
             </Link>
-            <div className="flex items-center gap-4">
-              {appMode === "pack" && picks.length > 0 && (
-                <button onClick={startOver} className="text-sm text-mist-400 transition hover:text-mist-50">
-                  New hunt
+            <div className="flex items-center gap-2">
+              {canStartOver && (
+                <button
+                  onClick={newHunt}
+                  className="inline-flex animate-fade-in items-center gap-1.5 rounded-full border border-white/15 px-3 py-1.5 text-sm font-semibold text-mist-200 transition hover:border-white/30 hover:text-mist-50 active:scale-95"
+                >
+                  <RestartGlyph className="h-4 w-4" /> New hunt
                 </button>
               )}
               <Link
@@ -406,7 +419,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
 
       <main className="mx-auto max-w-6xl px-4 sm:px-6">
         {appMode === "swipe" ? (
-          <SwipeMode ctx={swipeCtx} />
+          <SwipeMode ctx={swipeCtx} resetSignal={swipeReset} onActive={setSwipeActive} />
         ) : (
         <>
         {/* ---- Pack ------------------------------------------------------ */}

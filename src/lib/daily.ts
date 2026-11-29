@@ -96,6 +96,41 @@ async function pool(): Promise<MovieSummary[]> {
     .sort((a, b) => a.id - b.id); // stable order, so the day's picks don't depend on page shuffles
 }
 
+/** Year Dart draws one famous film from each era, so a day isn't five posters from 2012. */
+const YEAR_DART_ERAS: [number, number | undefined][] = [
+  [1950, 1979],
+  [1980, 1989],
+  [1990, 1999],
+  [2000, 2009],
+  [2010, undefined],
+];
+
+async function yearDartRounds(rand: () => number, avoid: Set<number>): Promise<YearDartRound[]> {
+  const picks = await Promise.all(
+    YEAR_DART_ERAS.map(async ([minYear, maxYear]) => {
+      const pages = await Promise.all(
+        [1, 2].map((page) => discover({ sortBy: "vote_count.desc", minVotes: 2000, minYear, maxYear, page }).catch(() => [])),
+      );
+      const films = pages
+        .flat()
+        .filter((m) => m.poster_path && m.release_date && !m.adult && !avoid.has(m.id))
+        .sort((a, b) => a.id - b.id);
+      return films;
+    }),
+  );
+  const rounds: YearDartRound[] = [];
+  for (const films of picks) {
+    // Draw even when an era came back empty, so the RNG sequence stays the same for everyone.
+    const k = Math.floor(rand() * Math.max(1, films.length));
+    const m = films[k];
+    if (m && !avoid.has(m.id)) {
+      avoid.add(m.id);
+      rounds.push({ movie: toDaily(m) });
+    }
+  }
+  return shuffle(rounds, rand);
+}
+
 export async function buildDaily(date: string): Promise<DailyPuzzle> {
   const films = await pool();
   if (films.length < 40) throw new Error("Not enough films to build today's games");
@@ -128,13 +163,24 @@ export async function buildDaily(date: string): Promise<DailyPuzzle> {
   }
   if (!castReveal) throw new Error("Couldn't build Cast Reveal");
 
-  const yearDart = take(5).map((m) => ({ movie: toDaily(m) }));
+  const yearDart = await yearDartRounds(rand, new Set([castReveal.answer.id]));
 
-  const pix = take(1)[0];
+  const used = new Set([castReveal.answer.id, ...yearDart.map((r) => r.movie.id)]);
+  // If an era lookup failed, top up from the main pool so there are always five posters.
+  while (yearDart.length < 5) {
+    const m = take(1)[0];
+    if (!m) break;
+    if (!used.has(m.id)) {
+      used.add(m.id);
+      yearDart.push({ movie: toDaily(m) });
+    }
+  }
+  let pix = take(1)[0];
+  while (used.has(pix.id)) pix = take(1)[0];
   const pixelPoster = { answer: toDaily(pix), poster: posterUrl(pix.poster_path, "w500")! };
 
   // Higher or Lower: 10 pairs, rotating categories; box office only when both have it.
-  const hlFilms = await Promise.all(take(26).map((m) => getMovieDetails(m.id).catch(() => null)));
+  const hlFilms = await Promise.all(take(26).filter((m) => !used.has(m.id) && m.id !== pix.id).map((m) => getMovieDetails(m.id).catch(() => null)));
   const ok = hlFilms.filter((d): d is MovieDetails => d !== null);
   const cats: HlCategory[] = ["rating", "year", "runtime", "revenue"];
   const value = (d: MovieDetails, c: HlCategory) =>
