@@ -4,8 +4,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { PixelPosterPuzzle } from "@/lib/daily";
+import { FocusGlyph } from "../glyphs";
 import { SearchBox } from "../SearchBox";
-import { AnswerCard, ghostButton, isCorrect, Stat, useCountUp, WrongGuesses, type GameResult } from "./shared";
+import { AnswerCard, ghostButton, isCorrect, Stat, useCountUp, WrongGuesses, type GameResult, type Mark } from "./shared";
 
 /** Blocks across at each guess; 0 is the full, sharp poster (last chance). */
 const LEVELS = [5, 8, 12, 18, 28, 44, 0];
@@ -55,7 +56,7 @@ export function PixelPoster({ puzzle, onDone }: { puzzle: PixelPosterPuzzle; onD
     onDone({
       label: solved ? `${pts.toLocaleString("en-US")} / 1,000` : "missed · 0 / 1,000",
       ratio: pts / 1000,
-      squares: LEVELS.map((_, k) => (solved && k === lvl ? "🟩" : k < lvl || (!solved && k <= lvl) ? "⬛" : "⬜")).join(""),
+      marks: LEVELS.map((_, k): Mark => (solved && k === lvl ? "hit" : !solved && k === lvl ? "miss" : k < lvl ? "used" : "empty")),
     });
   }
 
@@ -134,8 +135,9 @@ export function PixelPoster({ puzzle, onDone }: { puzzle: PixelPosterPuzzle; onD
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <WrongGuesses titles={wrong} />
-            <button onClick={sharpen} className={`${ghostButton} ml-auto`}>
-              {level < LAST ? "Sharpen it 🔍" : "Give up"}
+            <button onClick={sharpen} className={`${ghostButton} ml-auto inline-flex items-center gap-1.5`}>
+              {level < LAST && <FocusGlyph className="h-4 w-4 text-amber-glow-300" />}
+              {level < LAST ? "Sharpen it" : "Give up"}
             </button>
           </div>
         </div>
@@ -147,7 +149,7 @@ export function PixelPoster({ puzzle, onDone }: { puzzle: PixelPosterPuzzle; onD
             line={
               end.solved
                 ? end.level === 0
-                  ? `From ${LEVELS[0]} blocks?! +${POINTS[0].toLocaleString("en-US")} 🐺`
+                  ? `From ${LEVELS[0]} blocks? Sharp eyes. +${POINTS[0].toLocaleString("en-US")}`
                   : `Spotted on guess ${end.level + 1}! +${POINTS[end.level]}`
                 : "The poster was…"
             }

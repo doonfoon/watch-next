@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { DailyPuzzle } from "@/lib/daily";
-import { WolfHead } from "../art";
+import { PawPrint, WolfHead } from "../art";
+import { CrownGlyph, MoonGlyph } from "../glyphs";
+import { CheckIcon } from "../icons";
 import { CastReveal } from "./CastReveal";
-import { HigherLower } from "./HigherLower";
+import { DoubleFeature } from "./DoubleFeature";
 import { PixelPoster } from "./PixelPoster";
 import { YearDart } from "./YearDart";
-import { GAMES, useCountUp, type GameId, type GameResult } from "./shared";
+import { GAMES, Marks, useCountUp, type GameId, type GameResult } from "./shared";
 
 type Results = Partial<Record<GameId, GameResult>>;
 const storeKey = (date: string) => `wolfpack:daily:${date}`;
@@ -49,22 +51,28 @@ function useCountdown() {
 export const packScore = (results: Results) => Math.round((GAMES.reduce((a, g) => a + (results[g.id]?.ratio ?? 0), 0) / GAMES.length) * 100);
 
 const rank = (score: number) =>
-  score >= 85 ? { title: "Alpha wolf", emoji: "👑" } : score >= 65 ? { title: "Pack hunter", emoji: "🐺" } : score >= 40 ? { title: "Lone wolf", emoji: "🌙" } : { title: "Pup", emoji: "🐾" };
+  score >= 85
+    ? { title: "Alpha wolf", Icon: CrownGlyph }
+    : score >= 65
+      ? { title: "Pack hunter", Icon: WolfHead }
+      : score >= 40
+        ? { title: "Lone wolf", Icon: MoonGlyph }
+        : { title: "Pup", Icon: PawPrint };
 
 export function shareText(p: { number: number }, results: Results): string {
   const score = packScore(results);
   const lines = GAMES.map((g) => {
     const r = results[g.id];
-    return `${g.emoji} ${g.name} · ${r ? r.label : "skipped"}`;
+    return `${g.name}: ${r ? r.label : "skipped"}`;
   });
-  return [`🐺 Wolfpack Daily #${p.number} · ${score}/100 ${rank(score).emoji}`, ...lines, "wolfpackpicks.vercel.app/games"].join("\n");
+  return [`Wolfpack Daily #${p.number} · ${score}/100 · ${rank(score).title}`, "", ...lines, "", "wolfpackpicks.vercel.app/games"].join("\n");
 }
 
 function ScoreRing({ score }: { score: number }) {
   const shown = useCountUp(score, 1200, 0);
   const r = 52;
   const c = 2 * Math.PI * r;
-  const { title, emoji } = rank(score);
+  const { title, Icon } = rank(score);
   return (
     <div className="flex items-center gap-5">
       <div className="relative h-32 w-32 flex-none">
@@ -95,8 +103,8 @@ function ScoreRing({ score }: { score: number }) {
       </div>
       <div>
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-mist-500">Today you&apos;re a</p>
-        <p className="animate-rise font-display text-3xl font-bold text-amber-glow-300" style={{ animationDelay: "700ms" }}>
-          {emoji} {title}
+        <p className="flex animate-rise items-center gap-2 font-display text-3xl font-bold text-amber-glow-300" style={{ animationDelay: "700ms" }}>
+          <Icon className="h-8 w-8 flex-none" /> {title}
         </p>
       </div>
     </div>
@@ -203,7 +211,9 @@ export default function DailyGames() {
                         : "border-white/10 text-mist-500"
                   }`}
                 >
-                  <div className="text-lg leading-none">{done && !active ? "✓" : g.emoji}</div>
+                  <div className="flex justify-center">
+                    {done && !active ? <CheckIcon className="h-5 w-5 text-emerald-300" /> : <g.Icon className="h-5 w-5" />}
+                  </div>
                   <div className="mt-1 hidden truncate sm:block">{g.name}</div>
                 </li>
               );
@@ -242,7 +252,9 @@ export default function DailyGames() {
                   className="flex animate-card-in items-start gap-3 rounded-2xl border border-white/10 bg-night-850/60 p-3.5"
                   style={{ animationDelay: `${150 + k * 90}ms` }}
                 >
-                  <span className="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-night-700 text-xl">{g.emoji}</span>
+                  <span className="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-night-700 text-amber-glow-300">
+                    <g.Icon className="h-[22px] w-[22px]" />
+                  </span>
                   <div>
                     <div className="font-display font-semibold text-mist-50">
                       <span className="text-mist-500">{k + 1}.</span> {g.name}
@@ -269,8 +281,8 @@ export default function DailyGames() {
                 Game {current + 1} of {GAMES.length}
               </p>
               <div className="mt-1 flex items-center gap-3">
-                <span className="flex h-12 w-12 flex-none animate-pop items-center justify-center rounded-2xl bg-night-800 text-2xl ring-1 ring-white/10">
-                  {game.emoji}
+                <span className="flex h-12 w-12 flex-none animate-pop items-center justify-center rounded-2xl bg-night-800 text-amber-glow-300 ring-1 ring-white/10">
+                  <game.Icon className="h-7 w-7" />
                 </span>
                 <div>
                   <h2 className="font-display text-3xl font-bold leading-tight text-mist-50">{game.name}</h2>
@@ -281,7 +293,7 @@ export default function DailyGames() {
             {game.id === "cast" && <CastReveal puzzle={puzzle.castReveal} onDone={(r) => record("cast", r)} />}
             {game.id === "year" && <YearDart rounds={puzzle.yearDart} onDone={(r) => record("year", r)} />}
             {game.id === "pixel" && <PixelPoster puzzle={puzzle.pixelPoster} onDone={(r) => record("pixel", r)} />}
-            {game.id === "hl" && <HigherLower rounds={puzzle.higherLower} onDone={(r) => record("hl", r)} />}
+            {game.id === "hl" && <DoubleFeature rounds={puzzle.higherLower} onDone={(r) => record("hl", r)} />}
 
             {finishedCurrent && (
               <button
@@ -291,7 +303,7 @@ export default function DailyGames() {
                 }}
                 className="mt-6 w-full animate-rise rounded-2xl bg-amber-glow-400 py-3.5 font-display text-lg font-semibold text-night-950 transition hover:bg-amber-glow-300 active:scale-[0.98]"
               >
-                {current === GAMES.length - 1 ? "See your score →" : `Next: ${GAMES[current + 1].emoji} ${GAMES[current + 1].name} →`}
+                {current === GAMES.length - 1 ? "See your score →" : `Next: ${GAMES[current + 1].name} →`}
               </button>
             )}
           </section>
@@ -301,7 +313,7 @@ export default function DailyGames() {
         {puzzle && started && !game && (
           <section className="animate-rise">
             <p className="text-sm font-semibold uppercase tracking-[0.2em] text-amber-glow-400">Wolfpack Daily #{puzzle.number}</p>
-            <h1 className="mt-2 font-display text-4xl font-bold text-mist-50">{allDone ? "That's a wrap 🐺" : "Today's score"}</h1>
+            <h1 className="mt-2 font-display text-4xl font-bold text-mist-50">{allDone ? "That's a wrap" : "Today's score"}</h1>
             <div className="mt-6 rounded-3xl border border-amber-glow-400/20 bg-gradient-to-br from-amber-glow-400/[0.08] to-transparent p-5">
               <ScoreRing score={packScore(results)} />
             </div>
@@ -315,8 +327,8 @@ export default function DailyGames() {
                     style={{ animationDelay: `${300 + k * 110}ms` }}
                   >
                     <div className="flex items-center justify-between gap-3">
-                      <span className="font-display font-semibold text-mist-50">
-                        {g.emoji} {g.name}
+                      <span className="flex items-center gap-2 font-display font-semibold text-mist-50">
+                        <g.Icon className="h-5 w-5 text-amber-glow-300" /> {g.name}
                       </span>
                       <span className="text-right text-sm tabular-nums text-amber-glow-300">{r ? r.label : "not played"}</span>
                     </div>
@@ -326,7 +338,11 @@ export default function DailyGames() {
                         style={{ width: `${Math.round((r?.ratio ?? 0) * 100)}%`, animationDelay: `${450 + k * 110}ms` }}
                       />
                     </div>
-                    {r?.squares && <div className="mt-2 text-sm tracking-wider">{r.squares}</div>}
+                    {r?.marks && (
+                      <div className="mt-2.5">
+                        <Marks marks={r.marks} />
+                      </div>
+                    )}
                   </li>
                 );
               })}

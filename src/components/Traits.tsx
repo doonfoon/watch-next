@@ -1,6 +1,7 @@
 "use client";
 
 import type { Trait, TraitCategory } from "./types";
+import { StarIcon } from "./icons";
 
 const LABEL: Record<TraitCategory, string> = {
   genre: "Genre",
@@ -112,7 +113,7 @@ export function Traits({
                             : "border-frost-400/40 bg-frost-400/10 text-frost-200 hover:border-frost-300/70 hover:bg-frost-400/20"
                       }`}
                     >
-                      {state === "required" && <span aria-hidden="true">★</span>}
+                      {state === "required" && <StarIcon className="h-3 w-3" />}
                       {t.label}
                       {t.count < t.total && (
                         <span

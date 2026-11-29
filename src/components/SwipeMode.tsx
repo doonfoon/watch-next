@@ -1,31 +1,32 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ComponentType, type SVGProps } from "react";
 import { PawPrint } from "./art";
-import { StarIcon } from "./icons";
+import * as G from "./glyphs";
+import { DiceIcon, StarIcon } from "./icons";
 import { SwipeHunt } from "./SwipeHunt";
 import type { Recommendation } from "./types";
 
 /** TMDB movie genres offered as starting points (TV Movie left out). */
-const GENRE_CHOICES: { id: number; name: string; emoji: string }[] = [
-  { id: 28, name: "Action", emoji: "💥" },
-  { id: 12, name: "Adventure", emoji: "🧭" },
-  { id: 16, name: "Animation", emoji: "✏️" },
-  { id: 35, name: "Comedy", emoji: "😂" },
-  { id: 80, name: "Crime", emoji: "🕵️" },
-  { id: 99, name: "Documentary", emoji: "🎥" },
-  { id: 18, name: "Drama", emoji: "🎭" },
-  { id: 10751, name: "Family", emoji: "🏡" },
-  { id: 14, name: "Fantasy", emoji: "🐉" },
-  { id: 36, name: "History", emoji: "📜" },
-  { id: 27, name: "Horror", emoji: "🔪" },
-  { id: 10402, name: "Music", emoji: "🎸" },
-  { id: 9648, name: "Mystery", emoji: "🔍" },
-  { id: 10749, name: "Romance", emoji: "💘" },
-  { id: 878, name: "Sci-fi", emoji: "🚀" },
-  { id: 53, name: "Thriller", emoji: "😰" },
-  { id: 10752, name: "War", emoji: "🎖️" },
-  { id: 37, name: "Western", emoji: "🤠" },
+const GENRE_CHOICES: { id: number; name: string; Icon: ComponentType<SVGProps<SVGSVGElement>> }[] = [
+  { id: 28, name: "Action", Icon: G.ActionGlyph },
+  { id: 12, name: "Adventure", Icon: G.AdventureGlyph },
+  { id: 16, name: "Animation", Icon: G.AnimationGlyph },
+  { id: 35, name: "Comedy", Icon: G.ComedyGlyph },
+  { id: 80, name: "Crime", Icon: G.CrimeGlyph },
+  { id: 99, name: "Documentary", Icon: G.DocumentaryGlyph },
+  { id: 18, name: "Drama", Icon: G.DramaGlyph },
+  { id: 10751, name: "Family", Icon: G.FamilyGlyph },
+  { id: 14, name: "Fantasy", Icon: G.FantasyGlyph },
+  { id: 36, name: "History", Icon: G.HistoryGlyph },
+  { id: 27, name: "Horror", Icon: G.HorrorGlyph },
+  { id: 10402, name: "Music", Icon: G.MusicGlyph },
+  { id: 9648, name: "Mystery", Icon: G.MysteryGlyph },
+  { id: 10749, name: "Romance", Icon: G.RomanceGlyph },
+  { id: 878, name: "Sci-fi", Icon: G.SciFiGlyph },
+  { id: 53, name: "Thriller", Icon: G.ThrillerGlyph },
+  { id: 10752, name: "War", Icon: G.WarGlyph },
+  { id: 37, name: "Western", Icon: G.WesternGlyph },
 ];
 
 const ERA_CHOICES: { id: "" | "classic" | "8090" | "2000s" | "recent"; label: string }[] = [
@@ -235,13 +236,13 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
             <button
               onClick={() => setGenres([])}
               aria-pressed={genres.length === 0}
-              className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition active:scale-95 ${
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-sm font-medium transition active:scale-95 ${
                 genres.length === 0
                   ? "border-amber-glow-400/70 bg-amber-glow-400/15 text-amber-glow-200"
                   : "border-white/10 text-mist-300 hover:border-white/25 hover:text-mist-50"
               }`}
             >
-              🎲 Anything
+              <DiceIcon className="h-4 w-4" strokeWidth={1.6} /> Anything
             </button>
             {GENRE_CHOICES.map((g) => {
               const on = genres.includes(g.id);
@@ -250,13 +251,13 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
                   key={g.id}
                   onClick={() => toggleGenre(g.id)}
                   aria-pressed={on}
-                  className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition active:scale-95 ${
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-sm font-medium transition active:scale-95 ${
                     on
                       ? "border-amber-glow-400/70 bg-amber-glow-400/15 text-amber-glow-200"
                       : "border-white/10 text-mist-300 hover:border-white/25 hover:text-mist-50"
                   }`}
                 >
-                  <span aria-hidden="true">{g.emoji}</span> {g.name}
+                  <g.Icon className="h-4 w-4" /> {g.name}
                 </button>
               );
             })}
@@ -336,8 +337,8 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
             </span>
           )}
           {!tailoring && freshCount > 0 && (
-            <span className="animate-fade-in rounded-full bg-emerald-400/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/30">
-              🐺 Found {freshCount} more for you
+            <span className="inline-flex animate-fade-in items-center gap-1 rounded-full bg-emerald-400/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/30">
+              <PawPrint className="h-3 w-3" /> Found {freshCount} more for you
             </span>
           )}
         </div>

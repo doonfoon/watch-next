@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CheckIcon, XIcon } from "./icons";
+import { TvGlyph } from "./glyphs";
 
 export interface WatchPrefs {
   region: string;
@@ -91,7 +92,7 @@ export function WatchButton({ prefs, onClick }: { prefs: WatchPrefs; onClick: ()
       onClick={onClick}
       className="inline-flex items-center gap-2 rounded-xl border border-white/10 px-3.5 py-2 text-sm text-mist-200 transition hover:border-white/25 hover:text-mist-50"
     >
-      <span aria-hidden="true">📺</span>
+      <TvGlyph className="h-4 w-4 flex-none text-mist-400" />
       <span>
         Where to watch <span className="text-mist-500">({prefs.region})</span>: <span className="text-mist-50">{label}</span>
       </span>

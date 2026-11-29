@@ -4,7 +4,7 @@
 
 import { useState } from "react";
 import type { YearDartRound } from "@/lib/daily";
-import { Stat, useCountUp, type GameResult } from "./shared";
+import { Marks, Stat, useCountUp, type GameResult, type Mark } from "./shared";
 
 const MIN_YEAR = 1920;
 const MAX_YEAR = new Date().getFullYear();
@@ -14,9 +14,9 @@ const START = 1995;
 /** 5,000 for a bullseye, ~4,000 one year off, ~1,600 five off, ~500 ten off. */
 export const yearPoints = (diff: number) => Math.round(PER_ROUND * Math.exp(-Math.abs(diff) / 4.5));
 
-const square = (diff: number) => (diff === 0 ? "🎯" : diff <= 2 ? "🟩" : diff <= 6 ? "🟨" : "🟥");
+const mark = (diff: number): Mark => (diff === 0 ? "bull" : diff <= 2 ? "hit" : diff <= 6 ? "close" : "miss");
 const verdict = (diff: number) =>
-  diff === 0 ? "Bullseye! 🎯" : diff <= 2 ? "So close! 🔥" : diff <= 5 ? "Warm" : diff <= 10 ? "Lukewarm" : "Cold 🥶";
+  diff === 0 ? "Bullseye" : diff <= 2 ? "So close" : diff <= 5 ? "Warm" : diff <= 10 ? "Lukewarm" : "Cold";
 
 const frac = (y: number) => (y - MIN_YEAR) / (MAX_YEAR - MIN_YEAR);
 /** Where a year sits on the track. The 28px thumb's centre runs from 14px to (width − 14px). */
@@ -45,7 +45,7 @@ export function YearDart({ rounds, onDone }: { rounds: YearDartRound[]; onDone: 
       onDone({
         label: `${sum.toLocaleString("en-US")} / ${max.toLocaleString("en-US")}`,
         ratio: sum / max,
-        squares: next.map((s) => square(s.diff)).join(""),
+        marks: next.map((s) => mark(s.diff)),
       });
     }
   }
@@ -185,7 +185,7 @@ export function YearDart({ rounds, onDone }: { rounds: YearDartRound[]; onDone: 
                   <p className="font-display text-3xl font-bold tabular-nums text-amber-glow-300">+{shownPoints.toLocaleString("en-US")}</p>
                   {!done && (
                     <button onClick={nextRound} className="mt-1 text-sm font-semibold text-mist-200 transition hover:text-mist-50">
-                      Next poster →
+                      Next poster <span aria-hidden="true">→</span>
                     </button>
                   )}
                 </div>
@@ -195,17 +195,8 @@ export function YearDart({ rounds, onDone }: { rounds: YearDartRound[]; onDone: 
         </div>
       </div>
 
-      <div className="mt-6 flex justify-center gap-2" aria-hidden="true">
-        {rounds.map((_, k) => (
-          <span
-            key={k}
-            className={`flex h-7 w-7 items-center justify-center rounded-lg text-sm transition ${
-              k < scores.length ? "bg-night-700" : k === i ? "bg-night-800 ring-1 ring-amber-glow-400/50" : "bg-night-850"
-            }`}
-          >
-            {k < scores.length ? <span className="animate-pop">{square(scores[k].diff)}</span> : ""}
-          </span>
-        ))}
+      <div className="mt-6 flex justify-center">
+        <Marks marks={rounds.map((_, k): Mark => (k < scores.length ? mark(scores[k].diff) : "empty"))} size="md" />
       </div>
     </div>
   );

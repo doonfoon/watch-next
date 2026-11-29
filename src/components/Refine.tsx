@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import { StarIcon } from "./icons";
+import { CheckIcon, StarIcon } from "./icons";
 
 const SUGGESTIONS = [
   "funnier",
@@ -101,7 +101,7 @@ export function Refine({
                       : "border-white/10 text-mist-300 hover:border-white/25 hover:text-mist-50"
                   }`}
                 >
-                  {on ? "✓ " : ""}
+                  {on && <CheckIcon className="-ml-0.5 mr-1 inline h-3.5 w-3.5 align-[-2px]" strokeWidth={2.4} />}
                   {s}
                 </button>
               );

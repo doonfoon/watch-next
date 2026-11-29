@@ -2,21 +2,22 @@
 
 /* eslint-disable @next/next/no-img-element -- TMDB profile photos */
 
-import { useState } from "react";
+import { useState, type ComponentType, type SVGProps } from "react";
 import type { CastRevealPuzzle } from "@/lib/daily";
 import { PawPrint } from "../art";
+import { BulbGlyph, CalendarGlyph, ClapperGlyph, DramaGlyph, FilmGlyph } from "../glyphs";
 import { SearchBox } from "../SearchBox";
-import { AnswerCard, ghostButton, isCorrect, Stat, WrongGuesses, type GameResult } from "./shared";
+import { AnswerCard, ghostButton, isCorrect, Stat, WrongGuesses, type GameResult, type Mark } from "./shared";
 
-type Hint = { icon: string; label: string; value: string };
+type Hint = { Icon: ComponentType<SVGProps<SVGSVGElement>>; label: string; value: string };
 
 function buildHints(p: CastRevealPuzzle): Hint[] {
   const h = p.hints;
   const out: Hint[] = [];
-  if (h?.genres?.length) out.push({ icon: "🎞️", label: "Genre", value: h.genres.join(" · ") });
-  if (h?.year) out.push({ icon: "📅", label: "Released", value: String(h.year) });
-  if (h?.director) out.push({ icon: "🎬", label: "Directed by", value: h.director });
-  if (p.cast.some((c) => c.character)) out.push({ icon: "🎭", label: "Characters", value: "Now shown under each actor" });
+  if (h?.genres?.length) out.push({ Icon: FilmGlyph, label: "Genre", value: h.genres.join(" · ") });
+  if (h?.year) out.push({ Icon: CalendarGlyph, label: "Released", value: String(h.year) });
+  if (h?.director) out.push({ Icon: ClapperGlyph, label: "Directed by", value: h.director });
+  if (p.cast.some((c) => c.character)) out.push({ Icon: DramaGlyph, label: "Characters", value: "Now shown under each actor" });
   return out;
 }
 
@@ -40,9 +41,13 @@ export function CastReveal({ puzzle, onDone }: { puzzle: CastRevealPuzzle; onDon
   function finish(solved: boolean, at: number) {
     setEnd({ solved, at });
     const usedHints = Math.max(0, at - actors);
-    const actorSquares = Array.from({ length: actors }, (_, i) =>
-      solved && i === Math.min(at, actors) - 1 && usedHints === 0 ? "🟩" : i < Math.min(at, actors) ? "⬛" : "⬜",
-    ).join("");
+    const seen = Math.min(at, actors);
+    const marks: Mark[] = Array.from({ length: actors }, (_, i): Mark =>
+      solved && usedHints === 0 && i === seen - 1 ? "hit" : i < seen ? "used" : "empty",
+    );
+    for (let k = 0; k < usedHints; k++) marks.push("hint");
+    if (usedHints) marks.push(solved ? "hit" : "miss");
+    else if (!solved) marks.push("miss");
     onDone({
       label: !solved
         ? "missed"
@@ -50,7 +55,7 @@ export function CastReveal({ puzzle, onDone }: { puzzle: CastRevealPuzzle; onDon
           ? `got it at actor ${at}/${actors}`
           : `all ${actors} actors + ${usedHints} hint${usedHints === 1 ? "" : "s"}`,
       ratio: solved ? (steps - at + 1) / steps : 0,
-      squares: actorSquares + (usedHints ? " " + "💡".repeat(usedHints) + (solved ? "✅" : "") : solved ? "" : " ❌"),
+      marks,
     });
   }
 
@@ -60,7 +65,7 @@ export function CastReveal({ puzzle, onDone }: { puzzle: CastRevealPuzzle; onDon
     else setStep((s) => s + 1);
   }
 
-  const nextLabel = step < actors ? "Next actor →" : step < steps ? "Get a hint 💡" : "Give up";
+  const nextLabel = step < actors ? "Next actor" : step < steps ? "Get a hint" : "Give up";
 
   return (
     <div>
@@ -139,7 +144,9 @@ export function CastReveal({ puzzle, onDone }: { puzzle: CastRevealPuzzle; onDon
                 k === shownHints - 1 && !end ? "animate-rise" : ""
               }`}
             >
-              <span className="text-lg">{h.icon}</span>
+              <span className="flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-amber-glow-400/10 text-amber-glow-300">
+                <h.Icon className="h-[18px] w-[18px]" />
+              </span>
               <div className="min-w-0">
                 <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-glow-300/80">{h.label}</div>
                 <div className="truncate text-sm font-medium text-mist-50">{h.value}</div>
@@ -167,8 +174,10 @@ export function CastReveal({ puzzle, onDone }: { puzzle: CastRevealPuzzle; onDon
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <WrongGuesses titles={wrong} />
-            <button onClick={advance} className={`${ghostButton} ml-auto`}>
+            <button onClick={advance} className={`${ghostButton} ml-auto inline-flex items-center gap-1.5`}>
+              {step >= actors && step < steps && <BulbGlyph className="h-4 w-4 text-amber-glow-300" />}
               {nextLabel}
+              {step < actors && <span aria-hidden="true">→</span>}
             </button>
           </div>
         </div>
@@ -182,7 +191,7 @@ export function CastReveal({ puzzle, onDone }: { puzzle: CastRevealPuzzle; onDon
                 ? "Tough one. It was…"
                 : end.at <= actors
                   ? end.at === 1
-                    ? "First actor! Legendary. 🐺"
+                    ? "First actor. Legendary."
                     : `Got it at actor ${end.at} of ${actors}!`
                   : `Got it with ${end.at - actors} hint${end.at - actors === 1 ? "" : "s"}!`
             }

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { NightScene, PawPrint, WolfHead } from "./art";
+import { GamesGlyph } from "./glyphs";
 import { ArrowRightIcon, DiceIcon, ShareIcon } from "./icons";
 import { randomPack, SAMPLE_PACKS, type SamplePack } from "./packs";
 import { MAX_PACK, MIN_PACK, Pack } from "./Pack";
@@ -257,7 +258,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
         }),
       );
       const movies = found.filter((m): m is Movie => m !== null);
-      if (announce) showToast(`🎲 ${pack.name}: ${pack.blurb.toLowerCase()}`);
+      if (announce) showToast(`${pack.name}: ${pack.blurb.toLowerCase()}`);
       setPicks(movies);
       setModifier("");
       setDisabled([]);
@@ -364,9 +365,9 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
               )}
               <Link
                 href="/games"
-                className="rounded-full border border-amber-glow-400/40 bg-amber-glow-400/10 px-3 py-1.5 text-sm font-semibold text-amber-glow-200 transition hover:bg-amber-glow-400/20"
+                className="inline-flex items-center gap-1.5 rounded-full border border-amber-glow-400/40 bg-amber-glow-400/10 px-3 py-1.5 text-sm font-semibold text-amber-glow-200 transition hover:bg-amber-glow-400/20"
               >
-                🎲 Daily games
+                <GamesGlyph className="h-4 w-4" /> Daily games
               </Link>
             </div>
           </header>

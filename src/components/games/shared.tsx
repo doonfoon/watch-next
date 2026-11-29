@@ -1,26 +1,61 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ComponentType, type ReactNode, type SVGProps } from "react";
+import { CastGlyph, DartGlyph, DoubleFeatureGlyph, PixelGlyph } from "../glyphs";
 import { normalizeTitle } from "@/lib/titles";
 import type { DailyMovie } from "@/lib/daily";
 
 export type GameId = "cast" | "year" | "pixel" | "hl";
 
+/** One step of a run, drawn as a small tile on the summary. */
+export type Mark = "bull" | "hit" | "close" | "miss" | "used" | "empty" | "hint";
+
 export interface GameResult {
   /** Short score for the share card, e.g. "actor 3/8" or "21,450 / 25,000". */
   label: string;
-  /** 0–1, used for the end-of-day summary. */
+  /** 0–1, used for the overall score. */
   ratio: number;
-  /** Emoji summary of the run, e.g. "🟩🟩🟨⬛🟩" (optional). */
-  squares?: string;
+  /** Tile summary of the run. */
+  marks?: Mark[];
 }
 
-export const GAMES: { id: GameId; emoji: string; name: string; blurb: string }[] = [
-  { id: "cast", emoji: "🎭", name: "Cast Reveal", blurb: "Actors appear one at a time, least famous first. Name the movie in as few as you can." },
-  { id: "year", emoji: "🎯", name: "Year Dart", blurb: "Slide to the year each poster came out. Closer means more points." },
-  { id: "pixel", emoji: "🧩", name: "Pixel Poster", blurb: "A blocky poster gets sharper with every guess. Fewer guesses, more points." },
-  { id: "hl", emoji: "🎬", name: "Higher or Lower", blurb: "Pick the higher-rated, longer, older or bigger earner. One miss ends it." },
+export const GAMES: { id: GameId; Icon: ComponentType<SVGProps<SVGSVGElement>>; name: string; blurb: string }[] = [
+  { id: "cast", Icon: CastGlyph, name: "Cast Reveal", blurb: "Actors appear one at a time, least famous first. Name the movie in as few as you can." },
+  { id: "year", Icon: DartGlyph, name: "Year Dart", blurb: "Slide to the year each poster came out. Closer means more points." },
+  { id: "pixel", Icon: PixelGlyph, name: "Pixel Poster", blurb: "A blocky poster gets sharper with every guess. Fewer guesses, more points." },
+  {
+    id: "hl",
+    Icon: DoubleFeatureGlyph,
+    name: "Double Feature",
+    blurb: "Two movies, one question: higher rated, longer, older or bigger at the box office? One miss ends it.",
+  },
 ];
+
+const MARK_STYLE: Record<Mark, string> = {
+  bull: "bg-emerald-400 ring-2 ring-emerald-400/30 ring-offset-0",
+  hit: "bg-emerald-400",
+  close: "bg-amber-glow-400",
+  miss: "bg-red-400",
+  used: "bg-mist-500/50",
+  empty: "border border-white/15",
+  hint: "border border-amber-glow-400/70 bg-amber-glow-400/15",
+};
+
+/** A row of small tiles: green hit, amber close, red miss, grey used, outline unused. */
+export function Marks({ marks, size = "sm", animate = false }: { marks: Mark[]; size?: "sm" | "md"; animate?: boolean }) {
+  const box = size === "md" ? "h-4 w-4 rounded-[5px]" : "h-3 w-3 rounded-[4px]";
+  return (
+    <div className="flex flex-wrap items-center gap-1" aria-hidden="true">
+      {marks.map((m, k) => (
+        <span
+          key={k}
+          className={`${box} ${MARK_STYLE[m]} ${animate ? "animate-pop" : ""} ${m === "hint" && k > 0 && marks[k - 1] !== "hint" ? "ml-1.5" : ""}`}
+          style={animate ? { animationDelay: `${k * 40}ms` } : undefined}
+        />
+      ))}
+    </div>
+  );
+}
 
 /** Did the player pick the answer? Same TMDB id, or same title and year (remasters, re-releases). */
 export function isCorrect(guess: { id: number; title: string; year: string | null }, answer: DailyMovie): boolean {

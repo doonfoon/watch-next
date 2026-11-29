@@ -2,19 +2,21 @@
 
 /* eslint-disable @next/next/no-img-element -- TMDB posters */
 
-import { useState } from "react";
+import { useState, type ComponentType, type SVGProps } from "react";
 import type { HigherLowerRound, HlCategory } from "@/lib/daily";
-import { Stat, useCountUp, type GameResult } from "./shared";
+import { CalendarGlyph, FlameGlyph, StarGlyph, TicketGlyph, TimerGlyph } from "../glyphs";
+import { CheckIcon, XIcon } from "../icons";
+import { Stat, useCountUp, type GameResult, type Mark } from "./shared";
 
-const QUESTION: Record<HlCategory, { q: string; icon: string }> = {
-  rating: { q: "Which has the higher rating?", icon: "⭐" },
-  year: { q: "Which came out first?", icon: "📅" },
-  runtime: { q: "Which is longer?", icon: "⏱️" },
-  revenue: { q: "Which made more at the box office?", icon: "💰" },
+const QUESTION: Record<HlCategory, { q: string; Icon: ComponentType<SVGProps<SVGSVGElement>> }> = {
+  rating: { q: "Which is rated higher?", Icon: StarGlyph },
+  year: { q: "Which came out first?", Icon: CalendarGlyph },
+  runtime: { q: "Which is longer?", Icon: TimerGlyph },
+  revenue: { q: "Which made more at the box office?", Icon: TicketGlyph },
 };
 
 function format(c: HlCategory, v: number): string {
-  if (c === "rating") return `★ ${(v / 10).toFixed(1)}`;
+  if (c === "rating") return (v / 10).toFixed(1);
   if (c === "year") return String(v);
   if (c === "runtime") return `${Math.floor(v / 60)}h ${String(v % 60).padStart(2, "0")}m`;
   if (v >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
@@ -35,12 +37,15 @@ function Value({ c, v, win }: { c: HlCategory; v: number; win: boolean }) {
   const n = useCountUp(target, 600, c === "year" ? target : 0);
   return (
     <div className={`mt-1 animate-pop font-display text-xl font-bold tabular-nums sm:text-2xl ${win ? "text-emerald-300" : "text-mist-300"}`}>
-      {format(c, n)}
+      <span className="inline-flex items-center gap-1">
+        {c === "rating" && <StarGlyph className="h-[0.8em] w-[0.8em]" />}
+        {format(c, n)}
+      </span>
     </div>
   );
 }
 
-export function HigherLower({ rounds, onDone }: { rounds: HigherLowerRound[]; onDone: (r: GameResult) => void }) {
+export function DoubleFeature({ rounds, onDone }: { rounds: HigherLowerRound[]; onDone: (r: GameResult) => void }) {
   const [i, setI] = useState(0);
   const [picked, setPicked] = useState<"a" | "b" | null>(null);
   const [streak, setStreak] = useState(0);
@@ -60,11 +65,10 @@ export function HigherLower({ rounds, onDone }: { rounds: HigherLowerRound[]; on
       () => {
         if (finished) {
           setOver(true);
-          const fire = nextStreak >= rounds.length ? "🏆" : nextStreak >= 5 ? "🔥" : nextStreak >= 3 ? "✨" : "💀";
           onDone({
-            label: `${nextStreak}/${rounds.length} ${fire}`,
+            label: nextStreak === rounds.length ? `${nextStreak}/${rounds.length} perfect` : `${nextStreak}/${rounds.length}`,
             ratio: nextStreak / rounds.length,
-            squares: Array.from({ length: rounds.length }, (_, k) => (k < nextStreak ? "🟩" : k === nextStreak && !right ? "🟥" : "⬜")).join(""),
+            marks: Array.from({ length: rounds.length }, (_, k): Mark => (k < nextStreak ? "hit" : k === nextStreak && !right ? "miss" : "empty")),
           });
         } else {
           setI((x) => x + 1);
@@ -87,15 +91,15 @@ export function HigherLower({ rounds, onDone }: { rounds: HigherLowerRound[]; on
           <span className="text-mist-500">/{rounds.length}</span>
         </Stat>
         <Stat label="Streak" accent>
-          <span key={streak} className="inline-block animate-pop">
+          <span key={streak} className="inline-flex animate-pop items-center gap-1">
             {streak}
-            {streak >= 3 ? " 🔥" : ""}
+            {streak >= 3 && <FlameGlyph className="h-4 w-4 text-amber-glow-400" />}
           </span>
         </Stat>
       </div>
 
       <h3 key={i} className="mt-5 flex animate-fade-in items-center justify-center gap-2 text-center font-display text-2xl font-semibold text-mist-50">
-        <span aria-hidden="true">{q.icon}</span> {q.q}
+        <q.Icon className="h-6 w-6 flex-none text-amber-glow-400" /> {q.q}
       </h3>
 
       <div key={`pair-${i}`} className={`relative mt-5 grid grid-cols-2 gap-3 sm:gap-5 ${lost ? "animate-shake" : "animate-card-in"}`}>
@@ -132,7 +136,7 @@ export function HigherLower({ rounds, onDone }: { rounds: HigherLowerRound[]; on
                       isWinner ? "bg-emerald-400 text-night-950" : "bg-red-400 text-night-950"
                     }`}
                   >
-                    {isWinner ? "✓" : "✕"}
+                    {isWinner ? <CheckIcon className="h-5 w-5" strokeWidth={2.6} /> : <XIcon className="h-5 w-5" strokeWidth={2.6} />}
                   </span>
                 )}
               </div>
@@ -157,7 +161,7 @@ export function HigherLower({ rounds, onDone }: { rounds: HigherLowerRound[]; on
 
       {over && (
         <p className="mt-5 animate-rise text-center font-display text-2xl font-semibold text-mist-50">
-          {streak === rounds.length ? "Perfect run! 🏆" : streak >= 5 ? `${streak} in a row. On fire! 🔥` : `Streak over: ${streak} in a row`}
+          {streak === rounds.length ? "A perfect run." : streak >= 5 ? `${streak} in a row. On fire.` : `Streak over: ${streak} in a row`}
         </p>
       )}
     </div>
