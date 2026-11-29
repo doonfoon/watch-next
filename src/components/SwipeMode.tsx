@@ -36,6 +36,31 @@ const ERA_CHOICES: { id: "" | "classic" | "8090" | "2000s" | "recent"; label: st
   { id: "recent", label: "Recent" },
 ];
 
+/** A little stack of cards that shuffles while a deck is being dealt. */
+function DealingStack({ label }: { label: string }) {
+  return (
+    <div className="flex flex-col items-center gap-4 py-10" role="status" aria-live="polite">
+      <div className="relative h-36 w-24">
+        {[
+          { r: "-8deg", sx: "-26px", d: "0ms", c: "bg-night-700" },
+          { r: "6deg", sx: "24px", d: "120ms", c: "bg-night-600" },
+          { r: "-2deg", sx: "-10px", d: "240ms", c: "bg-night-500" },
+        ].map((c, i) => (
+          <div
+            key={i}
+            className={`absolute inset-0 animate-shuffle rounded-xl ${c.c} ring-1 ring-white/10`}
+            style={{ ["--r" as string]: c.r, ["--sx" as string]: c.sx, animationDelay: c.d }}
+          />
+        ))}
+        <div className="absolute inset-0 flex items-center justify-center">
+          <PawPrint className="h-8 w-8 animate-paw text-amber-glow-400" />
+        </div>
+      </div>
+      <p className="text-sm text-mist-400">{label}</p>
+    </div>
+  );
+}
+
 /** What the page shares with Swipe hunt: filters, the seen list, Letterboxd and helpers. */
 export interface SwipeContext {
   imdbEnabled: boolean;
@@ -62,6 +87,7 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
   const [session, setSession] = useState(0);
   const [loading, setLoading] = useState(false);
   const [tailoring, setTailoring] = useState(false);
+  const [freshCount, setFreshCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const reqId = useRef(0);
   const deckRef = useRef<Recommendation[]>([]);
@@ -132,10 +158,13 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
         ...r,
         score: Math.min(100, r.score + 8),
       }));
-      setDeck((d) => {
-        const have = new Set((d ?? []).map((r) => r.id));
-        return [...(d ?? []), ...fresh.filter((r) => !have.has(r.id))];
-      });
+      const have = new Set(deckRef.current.map((r) => r.id));
+      const added = fresh.filter((r) => !have.has(r.id));
+      if (added.length) {
+        setDeck((d) => [...(d ?? []), ...added]);
+        setFreshCount(added.length);
+        setTimeout(() => setFreshCount(0), 3500);
+      }
     } finally {
       setTailoring(false);
     }
@@ -157,7 +186,7 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
             <button
               onClick={() => setGenres([])}
               aria-pressed={genres.length === 0}
-              className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition ${
+              className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition active:scale-95 ${
                 genres.length === 0
                   ? "border-amber-glow-400/70 bg-amber-glow-400/15 text-amber-glow-200"
                   : "border-white/10 text-mist-300 hover:border-white/25 hover:text-mist-50"
@@ -172,7 +201,7 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
                   key={g.id}
                   onClick={() => toggleGenre(g.id)}
                   aria-pressed={on}
-                  className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition ${
+                  className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition active:scale-95 ${
                     on
                       ? "border-amber-glow-400/70 bg-amber-glow-400/15 text-amber-glow-200"
                       : "border-white/10 text-mist-300 hover:border-white/25 hover:text-mist-50"
@@ -195,7 +224,7 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
                 key={e.id || "any"}
                 onClick={() => setEra(e.id)}
                 aria-pressed={era === e.id}
-                className={`rounded-full px-3 py-1 text-sm transition ${
+                className={`rounded-full px-3 py-1 text-sm transition active:scale-95 ${
                   era === e.id ? "bg-mist-100 font-semibold text-night-950" : "text-mist-400 hover:text-mist-100"
                 }`}
               >
@@ -228,12 +257,13 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
           <button
             onClick={() => start()}
             disabled={loading}
-            className="mt-6 inline-flex items-center gap-2.5 rounded-2xl bg-amber-glow-400 px-7 py-3.5 font-display text-lg font-semibold text-night-950 shadow-lg shadow-amber-glow-500/20 transition hover:bg-amber-glow-300 disabled:cursor-wait disabled:opacity-70"
+            className="group mt-6 inline-flex items-center gap-2.5 rounded-2xl bg-amber-glow-400 px-7 py-3.5 font-display text-lg font-semibold text-night-950 shadow-lg shadow-amber-glow-500/20 transition hover:-translate-y-0.5 hover:bg-amber-glow-300 active:translate-y-0 active:scale-95 disabled:cursor-wait disabled:opacity-70"
           >
-            <PawPrint className="h-5 w-5" />
+            <PawPrint className="h-5 w-5 transition group-hover:rotate-12" />
             {loading ? "Dealing the deck…" : "Start swiping"}
           </button>
           {error && <p className="mt-3 text-sm text-red-300">{error}</p>}
+          {loading && <DealingStack label="Shuffling a fresh deck…" />}
         </div>
       </section>
     );
@@ -252,7 +282,16 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
             </span>
           ))}
           {era && <span className="rounded-full bg-white/5 px-2.5 py-0.5 text-mist-200 ring-1 ring-white/10">{ERA_CHOICES.find((e) => e.id === era)!.label}</span>}
-          {tailoring && <span className="text-xs text-mist-500">Learning from your keeps…</span>}
+          {tailoring && (
+            <span className="inline-flex animate-fade-in items-center gap-1.5 text-xs text-mist-400">
+              <span className="h-1.5 w-1.5 animate-ping rounded-full bg-amber-glow-400" /> Learning from your keeps…
+            </span>
+          )}
+          {!tailoring && freshCount > 0 && (
+            <span className="animate-fade-in rounded-full bg-emerald-400/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/30">
+              🐺 Found {freshCount} more like your keeps
+            </span>
+          )}
         </div>
         <button onClick={() => setDeck(null)} className="text-sm text-mist-400 underline-offset-4 hover:text-mist-100 hover:underline">
           Change genre
@@ -263,7 +302,9 @@ export function SwipeMode({ ctx }: { ctx: SwipeContext }) {
           {n}
         </p>
       ))}
-      {visible.length ? (
+      {loading ? (
+        <DealingStack label="Re-dealing with your new filter…" />
+      ) : visible.length ? (
         <SwipeHunt
           key={session}
           results={visible}
