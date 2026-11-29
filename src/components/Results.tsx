@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { PawPrint, WolfHead } from "./art";
-import { CheckIcon, ClockIcon, ExternalIcon, EyeOffIcon, PlusIcon, SparkIcon, StarIcon, XIcon } from "./icons";
+import { CheckIcon, ClockIcon, ExternalIcon, EyeOffIcon, PlayIcon, PlusIcon, SparkIcon, StarIcon, XIcon } from "./icons";
 import type { Recommendation, WatchProvider } from "./types";
 
 /** User's own services first, then by popularity. */
@@ -262,6 +262,10 @@ export function MovieDrawer({
             Seen it: hide it and show another
           </button>
 
+          {r.overview && (
+            <p className="mt-5 text-[15px] leading-relaxed text-mist-200">{r.overview}</p>
+          )}
+
           <div className="mt-5 flex flex-wrap gap-2 text-sm">
             <span className="rounded-full bg-amber-glow-400/15 px-3 py-1 font-semibold text-amber-glow-200 ring-1 ring-amber-glow-400/30">
               {r.score}% match
@@ -363,15 +367,23 @@ export function MovieDrawer({
             )}
           </section>
 
-          {r.overview && (
-            <section className="mt-6">
-              <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-mist-500">Story</h3>
-              <p className="mt-2 text-sm leading-relaxed text-mist-300">{r.overview}</p>
-            </section>
-          )}
-
           <div className="mt-7 flex flex-col gap-3">
-            <div className="grid grid-cols-3 gap-2 text-sm">
+            <div className="grid grid-cols-2 gap-2 text-sm">
+              {r.trailerUrl ? (
+                <a
+                  href={r.trailerUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-glow-400/40 bg-amber-glow-400/10 px-3 py-2 font-semibold text-amber-glow-200 transition hover:border-amber-glow-400/70 hover:bg-amber-glow-400/20"
+                >
+                  <PlayIcon className="h-3.5 w-3.5" />
+                  Trailer
+                </a>
+              ) : (
+                <span className="inline-flex items-center justify-center rounded-xl border border-white/[0.06] px-3 py-2 text-mist-500">
+                  No trailer found
+                </span>
+              )}
               {[
                 { href: r.letterboxdUrl, label: "Letterboxd" },
                 { href: r.imdbUrl, label: "IMDb" },

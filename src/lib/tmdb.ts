@@ -74,6 +74,25 @@ export interface MovieDetails extends MovieSummary {
   recommendations?: { results: MovieSummary[] };
   similar?: { results: MovieSummary[] };
   "watch/providers"?: { results: Record<string, RegionProviders> };
+  videos?: { results: Video[] };
+}
+
+export interface Video {
+  key: string;
+  site: string; // "YouTube", "Vimeo"
+  type: string; // "Trailer", "Teaser", "Clip"…
+  official?: boolean;
+  iso_639_1?: string;
+  published_at?: string;
+}
+
+/** Best trailer link: official YouTube trailer in English first, then any trailer, then a teaser. */
+export function trailerUrl(m: MovieDetails): string | null {
+  const vids = (m.videos?.results ?? []).filter((v) => v.site === "YouTube" && v.key);
+  const rank = (v: Video) =>
+    (v.type === "Trailer" ? 0 : v.type === "Teaser" ? 2 : 4) + (v.official ? 0 : 1) + (v.iso_639_1 === "en" ? 0 : 0.5);
+  const best = [...vids].filter((v) => v.type === "Trailer" || v.type === "Teaser").sort((a, b) => rank(a) - rank(b))[0];
+  return best ? `https://www.youtube.com/watch?v=${encodeURIComponent(best.key)}` : null;
 }
 
 interface Paged<T> {
@@ -127,7 +146,7 @@ export async function searchMovies(query: string): Promise<MovieSummary[]> {
 export function getMovieDetails(id: number, extra: ("recommendations" | "similar")[] = []): Promise<MovieDetails> {
   return tmdb<MovieDetails>(`/movie/${id}`, {
     language: "en-US",
-    append_to_response: ["credits", "keywords", "watch/providers", ...extra].join(","),
+    append_to_response: ["credits", "keywords", "watch/providers", "videos", ...extra].join(","),
   });
 }
 

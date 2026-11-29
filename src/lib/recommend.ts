@@ -10,6 +10,7 @@ import {
   posterUrl,
   providerBaseName,
   searchMovies,
+  trailerUrl,
   type Keyword,
   type MovieDetails,
   type MovieSummary,
@@ -80,6 +81,7 @@ export interface Recommendation {
   imdbRating: number | null;
   imdbUrl: string | null;
   letterboxdUrl: string;
+  trailerUrl: string | null;
   score: number; // 0–100
   matched: string[]; // labels of shared traits this movie has
   reasons: string[];
@@ -405,64 +407,57 @@ export function describeThread(active: Trait[]): string | null {
 }
 
 /**
- * A specific "why" for a card, e.g. "Crime + comedy + dark comedy, like all 3 picks · neo-noir + hitman, like Fargo".
- * Clause 1: the shared traits it matches (and which pick they come from).
- * Clause 2: themes it shares with one particular pick, even ones the rest of the pack doesn't have.
+ * What a card says about why it matched.
+ * - unique: genres/themes it shares with one particular pick that the pack as a whole doesn't,
+ *   e.g. "Kidnapping + absurd, like Fargo · whodunit, like Knives Out". This is what cards show.
+ * - shared: the pack-wide traits it has, e.g. "Crime + comedy + neo-noir". The pack summary already
+ *   says this, so it's only listed in the details panel.
  */
 function traitReason(
   matched: Trait[],
+  allTraits: Trait[],
   f: Features,
   seedFeatures: Features[],
   seedTitles: string[],
-): string | null {
+): { unique: string | null; shared: string | null } {
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
   const order: TraitCategory[] = ["genre", "keyword", "era", "language"];
-  const pool = matched
-    .filter((t) => order.includes(t.category)) // people get their own lines
-    .sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category) || b.count - a.count);
-  const clauses: string[] = [];
-  const mentioned = new Set<string>();
-  const fmt = (labels: string[]) => {
-    const s = labels.join(" + ");
-    return s.charAt(0).toUpperCase() + s.slice(1);
-  };
+  const sharedTraits = matched
+    .filter((t) => order.includes(t.category))
+    .sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category) || b.count - a.count)
+    .slice(0, 4);
+  const shared = sharedTraits.length
+    ? `Shares ${sharedTraits.map((t) => (t.category === "genre" ? t.label.toLowerCase() : t.label)).join(" + ")} with your pack`
+    : null;
 
-  let firstSeed = "";
-  if (pool.length) {
-    // The pick that explains the most shared traits.
-    let bestTraits: Trait[] = [];
-    for (const title of seedTitles) {
-      const ts = pool.filter((t) => t.movies.includes(title));
-      if (ts.length > bestTraits.length) {
-        firstSeed = title;
-        bestTraits = ts;
-      }
-    }
-    const shown = bestTraits.slice(0, 3);
-    shown.forEach((t) => mentioned.add(t.label.toLowerCase()));
-    const whole = shown.every((t) => t.count === t.total) && seedTitles.length > 1;
-    if (whole) firstSeed = "";
-    clauses.push(
-      `${fmt(shown.map((t) => (t.category === "genre" ? t.label.toLowerCase() : t.label)))}, like ${
-        whole ? `all ${seedTitles.length} picks` : firstSeed
-      }`,
-    );
-  }
+  // Anything the pack shares (on, ignored or must-have) is already in the summary, so skip it here.
+  const packWide = new Set(allTraits.map((t) => t.id));
+  const candGenres = f.genre.filter((g) => !packWide.has(`genre:${g.id}`));
+  const candKeywords = f.keyword.filter(
+    (k) => !packWide.has(`keyword:${k.id}`) && !META_KEYWORDS.has(k.name.toLowerCase()),
+  );
 
-  // Themes shared with a single pick.
-  const cand = f.keyword.filter((k) => !META_KEYWORDS.has(k.name.toLowerCase()) && !mentioned.has(k.name.toLowerCase()));
-  let best = { title: "", labels: [] as string[] };
-  seedFeatures.forEach((sf, i) => {
-    const ids = new Set(sf.keyword.map((k) => String(k.id)));
-    const labels = cand.filter((k) => ids.has(String(k.id))).map((k) => k.name.toLowerCase());
-    const better = labels.length > best.labels.length || (labels.length === best.labels.length && seedTitles[i] !== firstSeed);
-    if (labels.length && better) best = { title: seedTitles[i], labels };
+  const perSeed = seedFeatures.map((sf, i) => {
+    const g = new Set(sf.genre.map((x) => String(x.id)));
+    const k = new Set(sf.keyword.map((x) => String(x.id)));
+    const labels = [
+      ...candKeywords.filter((x) => k.has(String(x.id))).map((x) => x.name.toLowerCase()),
+      ...candGenres.filter((x) => g.has(String(x.id))).map((x) => x.name.toLowerCase()),
+    ];
+    return { title: seedTitles[i], labels };
   });
-  if (best.labels.length) {
-    const labels = best.labels.slice(0, 2).join(" + ");
-    clauses.push(`${clauses.length ? labels : fmt(best.labels.slice(0, 2))}, like ${best.title}`);
-  }
 
-  return clauses.slice(0, 2).join(" · ") || null;
+  const clauses: string[] = [];
+  const used = new Set<string>();
+  for (const s of [...perSeed].sort((a, b) => b.labels.length - a.labels.length)) {
+    const fresh = s.labels.filter((l) => !used.has(l)).slice(0, 2);
+    if (!fresh.length) continue;
+    fresh.forEach((l) => used.add(l));
+    clauses.push(`${fresh.join(" + ")}, like ${s.title}`);
+    if (clauses.length === 2) break;
+  }
+  return { unique: clauses.length ? cap(clauses.join(" · ")) : null, shared };
 }
 
 // ---------------------------------------------------------------------------
@@ -816,10 +811,11 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
     const score =
       (parts.reduce((a, [w, v]) => a + w * v, 0) / totalW) * (1 - 0.6 * penalty) * (1 - corePenalty) * 100;
 
-    // Explanations: lead with the specific traits it shares, and with which pick.
+    // Explanations. Cards show the first line, so lead with what's unique to this movie;
+    // the pack-wide traits are already in the summary above the results.
     const reasons: string[] = [];
-    const traitLine = traitReason(thread.matched, f, seedFeatures, seedTitles);
-    if (traitLine) reasons.push(traitLine);
+    const why = traitReason(thread.matched, traits, f, seedFeatures, seedTitles);
+    if (why.unique) reasons.push(why.unique);
     if (themeHit) reasons.push(`About ${themeHit.name}`);
     for (const t of thread.matched.filter((t) => ["director", "writer"].includes(t.category)).slice(0, 2)) {
       reasons.push(`${t.category === "director" ? "Directed" : "Written"} by ${t.label}, like ${list(t.movies, 2)}`);
@@ -832,6 +828,7 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       const closest = sims.indexOf(Math.max(...sims));
       if (sims[closest] > 0) reasons.push(`Closest to ${seedTitles[closest]}`);
     }
+    if (why.shared) reasons.push(why.shared);
 
     scored.push({ details: d, score, matched: thread.matched, reasons });
   });
@@ -929,6 +926,7 @@ export async function recommend(req: RecommendRequest): Promise<RecommendRespons
       imdbRating: imdb.get(d.id) ?? null,
       imdbUrl: d.imdb_id ? `https://www.imdb.com/title/${d.imdb_id}/` : null,
       letterboxdUrl: `https://letterboxd.com/tmdb/${d.id}/`,
+      trailerUrl: trailerUrl(d),
       score: Math.round(Math.min(100, finalScore.get(d.id) ?? s.score)),
       matched: s.matched
         .filter((t) => !["director", "writer", "cast"].includes(t.category))
