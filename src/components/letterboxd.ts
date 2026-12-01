@@ -12,6 +12,17 @@ export interface LbFilm {
   year: string | null;
 }
 
+export interface RatedFilm extends LbFilm {
+  /** Letterboxd stars, 0.5–5. Liked-but-unrated films count as 4. */
+  rating: number;
+  liked?: boolean;
+}
+
+export interface WatchlistFilm extends LbFilm {
+  /** When it was added, YYYY-MM-DD. */
+  added: string | null;
+}
+
 export interface FeedFilm extends LbFilm {
   tmdbId: number | null;
 }
@@ -26,6 +37,10 @@ export interface LetterboxdData {
   feedCheckedAt: string | null;
   /** Hide watched films from results. */
   hide: boolean;
+  /** Star ratings and likes from the export (ratings.csv + likes/films.csv). */
+  ratings?: RatedFilm[];
+  /** watchlist.csv. */
+  watchlist?: WatchlistFilm[];
 }
 
 const STORAGE_KEY = "wolfpack:letterboxd:v1";
@@ -88,10 +103,42 @@ function filmsFromCsv(text: string): LbFilm[] {
     .filter((f) => f.title);
 }
 
+function column(header: string[], name: string) {
+  return header.findIndex((h) => h.trim().toLowerCase() === name);
+}
+
+/** ratings.csv / likes: Name, Year, Rating (optional). */
+function ratedFromCsv(text: string, liked: boolean): RatedFilm[] {
+  const [header, ...rows] = parseCsv(text);
+  if (!header) return [];
+  const [name, year, rating] = [column(header, "name"), column(header, "year"), column(header, "rating")];
+  if (name < 0) return [];
+  return rows
+    .map((r) => ({
+      title: (r[name] ?? "").trim(),
+      year: year >= 0 ? (r[year] ?? "").trim() || null : null,
+      rating: rating >= 0 ? Number(r[rating]) || 0 : 0,
+      liked,
+    }))
+    .filter((f) => f.title && (f.rating > 0 || liked));
+}
+
+function watchlistFromCsv(text: string): WatchlistFilm[] {
+  const [header, ...rows] = parseCsv(text);
+  if (!header) return [];
+  const [name, year, date] = [column(header, "name"), column(header, "year"), column(header, "date")];
+  if (name < 0) return [];
+  return rows
+    .map((r) => ({ title: (r[name] ?? "").trim(), year: year >= 0 ? (r[year] ?? "").trim() || null : null, added: date >= 0 ? (r[date] ?? "").trim() || null : null }))
+    .filter((f) => f.title);
+}
+
 export class LetterboxdImportError extends Error {}
 
 /** Read a Letterboxd export: the .zip as downloaded, or a single CSV from inside it. */
-export async function readLetterboxdExport(file: File): Promise<{ films: LbFilm[]; sources: string[] }> {
+export async function readLetterboxdExport(
+  file: File,
+): Promise<{ films: LbFilm[]; ratings: RatedFilm[]; watchlist: WatchlistFilm[]; sources: string[] }> {
   const buf = new Uint8Array(await file.arrayBuffer());
   const texts: [string, string][] = [];
   const isZip = buf[0] === 0x50 && buf[1] === 0x4b; // "PK"
@@ -100,13 +147,17 @@ export async function readLetterboxdExport(file: File): Promise<{ films: LbFilm[
     let entries: Record<string, Uint8Array>;
     try {
       entries = unzipSync(buf, {
-        filter: (f) => /(^|\/)(watched|diary|ratings)\.csv$/i.test(f.name) && !/(^|\/)deleted\//i.test(f.name),
+        filter: (f) =>
+          (/(^|\/)(watched|diary|ratings|watchlist)\.csv$/i.test(f.name) || /(^|\/)likes\/films\.csv$/i.test(f.name)) &&
+          !/(^|\/)deleted\//i.test(f.name),
       });
     } catch {
       throw new LetterboxdImportError("That .zip couldn't be opened. Try downloading the export again.");
     }
-    for (const [path, data] of Object.entries(entries)) texts.push([path.split("/").pop()!, strFromU8(data)]);
-    if (!texts.length) {
+    for (const [path, data] of Object.entries(entries)) {
+      texts.push([/likes\/films\.csv$/i.test(path) ? "likes.csv" : path.split("/").pop()!, strFromU8(data)]);
+    }
+    if (!texts.some(([n]) => /^(watched|diary|ratings)\.csv$/i.test(n))) {
       throw new LetterboxdImportError(
         "That .zip doesn't look like a Letterboxd export (no watched.csv inside). Make sure you used Export your data on letterboxd.com.",
       );
@@ -119,7 +170,26 @@ export async function readLetterboxdExport(file: File): Promise<{ films: LbFilm[
 
   const seen = new Set<string>();
   const films: LbFilm[] = [];
-  for (const [, text] of texts) {
+  const rated = new Map<string, RatedFilm>();
+  let watchlist: WatchlistFilm[] = [];
+  for (const [name, text] of texts) {
+    const lower = name.toLowerCase();
+    if (lower === "watchlist.csv") {
+      watchlist = watchlistFromCsv(text);
+      continue;
+    }
+    if (lower === "ratings.csv" || lower === "likes.csv") {
+      for (const f of ratedFromCsv(text, lower === "likes.csv")) {
+        const k = titleKey(f.title, f.year);
+        const prev = rated.get(k);
+        rated.set(k, {
+          ...f,
+          rating: prev?.rating || f.rating,
+          liked: Boolean(prev?.liked || f.liked),
+        });
+      }
+      if (lower === "likes.csv") continue; // liking a film doesn't always mean it was logged as watched
+    }
     for (const f of filmsFromCsv(text)) {
       const k = titleKey(f.title, f.year);
       if (!seen.has(k)) {
@@ -128,10 +198,14 @@ export async function readLetterboxdExport(file: File): Promise<{ films: LbFilm[
       }
     }
   }
-  if (!films.length) {
+  if (!films.length && !watchlist.length) {
     throw new LetterboxdImportError("No films found in that file. Is it the right export?");
   }
-  return { films, sources: texts.map(([n]) => n) };
+  const ratings = [...rated.values()].map((f) => ({ ...f, rating: f.rating || 4 }));
+  // A single watchlist.csv on its own is fine too: there's just nothing to hide.
+  const watchedKeys = new Set(films.map((f) => titleKey(f.title, f.year)));
+  watchlist = watchlist.filter((f) => !watchedKeys.has(titleKey(f.title, f.year)));
+  return { films, ratings, watchlist, sources: texts.map(([n]) => n) };
 }
 
 /** Letterboxd history saved on this device, plus the public feed refresh. */

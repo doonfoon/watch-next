@@ -44,6 +44,16 @@ share that thread, not just ones similar to one of them.
 
 Built with Next.js (App Router) + TypeScript + Tailwind, using data from [TMDB](https://www.themoviedb.org/).
 
+## Letterboxd pick
+
+A third way in: import your Letterboxd export (the .zip, read in the browser) and get one movie for tonight.
+
+- **From my watchlist:** a random slice of your watchlist is matched to TMDB, filtered (genre, length, era, your streaming services) and ranked by how strongly your favourite films point to it, then quality.
+- **Something new:** each film you rated 3.5★ or higher (or liked) "votes" for TMDB's recommendations of it, weighted by your stars. The most-recommended film you haven't logged wins, with a "because you loved…" reason.
+- Nothing you've logged is ever picked. "Pick again" skips what you've already been shown; "Seen it" adds it to your seen list.
+
+Code: `src/lib/lbpick.ts`, `/api/lbpick`, `src/components/LetterboxdPick.tsx`. The import now also keeps ratings.csv, likes/films.csv and watchlist.csv.
+
 ## Daily games
 
 `/games` has four quick movie games, the same for everyone each day (UTC), numbered from Daily #1 on 2026-11-29:

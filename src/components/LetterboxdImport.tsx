@@ -74,9 +74,21 @@ export function LetterboxdImport({ lb, onClose }: { lb: Lb; onClose: () => void 
     setError(null);
     setSuccess(null);
     try {
-      const { films } = await readLetterboxdExport(file);
-      setData((d) => ({ ...d, films, fileName: file.name, importedAt: new Date().toISOString(), hide: true }));
-      setSuccess(`Imported ${films.length.toLocaleString()} films you've watched.`);
+      const { films, ratings, watchlist } = await readLetterboxdExport(file);
+      setData((d) => ({
+        ...d,
+        films: films.length ? films : d.films,
+        ratings: ratings.length ? ratings : d.ratings,
+        watchlist: watchlist.length ? watchlist : d.watchlist,
+        fileName: file.name,
+        importedAt: new Date().toISOString(),
+        hide: true,
+      }));
+      const extras = [
+        ratings.length ? `${ratings.length.toLocaleString()} ratings and likes` : "",
+        watchlist.length ? `${watchlist.length.toLocaleString()} on your watchlist` : "",
+      ].filter(Boolean);
+      setSuccess(`Imported ${films.length.toLocaleString()} films you've watched${extras.length ? `, plus ${extras.join(" and ")}` : ""}.`);
     } catch (e) {
       setError(e instanceof LetterboxdImportError ? e.message : "Something went wrong reading that file.");
     } finally {
@@ -109,10 +121,11 @@ export function LetterboxdImport({ lb, onClose }: { lb: Lb; onClose: () => void 
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 id="lb-title" className="font-display text-xl font-semibold text-mist-50">
-              Hide movies you&apos;ve already watched
+              Connect your Letterboxd
             </h2>
             <p className="mt-1 text-sm text-mist-400">
-              Bring in your Letterboxd history once, and we&apos;ll skip everything you&apos;ve logged.
+              Bring in your Letterboxd data once. We skip everything you&apos;ve logged, and Letterboxd pick uses your
+              ratings and watchlist. It all stays in this browser.
             </p>
           </div>
           <button
@@ -202,7 +215,9 @@ export function LetterboxdImport({ lb, onClose }: { lb: Lb; onClose: () => void 
               {data.films.length > 0 && !success && (
                 <p className="mt-2 flex items-center gap-1.5 text-sm text-mist-300">
                   <CheckIcon className="h-4 w-4 text-emerald-400" />
-                  {data.films.length.toLocaleString()} watched films imported {ago(data.importedAt)}
+                  {data.films.length.toLocaleString()} watched
+                  {data.ratings?.length ? `, ${data.ratings.length.toLocaleString()} rated` : ""}
+                  {data.watchlist?.length ? `, ${data.watchlist.length.toLocaleString()} on watchlist` : ""} · imported {ago(data.importedAt)}
                   {data.fileName ? <span className="truncate text-mist-500"> · {data.fileName}</span> : null}
                 </p>
               )}
@@ -283,7 +298,7 @@ export function LetterboxdImport({ lb, onClose }: { lb: Lb; onClose: () => void 
           {data.films.length > 0 || data.username ? (
             <button
               onClick={() => {
-                setData((d) => ({ ...d, films: [], fileName: null, importedAt: null, username: null, feed: [], feedCheckedAt: null }));
+                setData((d) => ({ ...d, films: [], ratings: [], watchlist: [], fileName: null, importedAt: null, username: null, feed: [], feedCheckedAt: null }));
                 setUsername("");
                 setSuccess(null);
                 setFeedMsg(null);

@@ -15,6 +15,7 @@ import { useWatchPrefs, WatchButton, WatchSettings } from "./WatchSettings";
 import { MAX_EXCLUDE, useSeen } from "./seen";
 import { AppModes, type AppMode } from "./ModeMenu";
 import { SwipeMode } from "./SwipeMode";
+import { LetterboxdPick } from "./LetterboxdPick";
 import { useLetterboxd } from "./letterboxd";
 import { LetterboxdButton, LetterboxdImport } from "./LetterboxdImport";
 import type { Movie, Recommendation, RecommendResponse } from "./types";
@@ -74,16 +75,18 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
       localStorage.setItem("wolfpack:app:v1", m);
     } catch {}
     const url = new URL(window.location.href);
-    if (m === "swipe") url.searchParams.set("play", "swipe");
+    if (m !== "pack") url.searchParams.set("play", m);
     else url.searchParams.delete("play");
     window.history.replaceState(null, "", url);
   }, []);
   useEffect(() => {
     try {
       const q = new URLSearchParams(window.location.search);
-      if (q.get("play") === "swipe") setAppModeState("swipe");
+      const saved = localStorage.getItem("wolfpack:app:v1");
+      const play = q.get("play");
+      if (play === "swipe" || play === "letterboxd") setAppModeState(play);
       else if (q.get("pack")) setAppModeState("pack");
-      else if (localStorage.getItem("wolfpack:app:v1") === "swipe") setAppModeState("swipe");
+      else if (saved === "swipe" || saved === "letterboxd") setAppModeState(saved);
     } catch {}
   }, []);
   const lbAtOpen = useRef("");
@@ -228,7 +231,7 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
 
   const [swipeReset, setSwipeReset] = useState(0);
   const [swipeActive, setSwipeActive] = useState(false);
-  const canStartOver = appMode === "swipe" ? swipeActive : picks.length > 0;
+  const canStartOver = appMode === "swipe" ? swipeActive : appMode === "pack" && picks.length > 0;
   function newHunt() {
     if (appMode === "swipe") {
       setSwipeReset((n) => n + 1);
@@ -397,7 +400,9 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
             <p className="mt-4 max-w-xl text-base text-mist-300 sm:text-lg">
               {appMode === "swipe"
                 ? "No movies needed. Pick a genre and swipe: want it, nope, or seen it and loved it. We learn your taste, then pick something you haven't swiped."
-                : "Pick 2–5 movies you're in the mood for. We'll sniff out what they share and hunt down more like them."}
+                : appMode === "letterboxd"
+                  ? "Bring your Letterboxd. We pick one movie for tonight from your watchlist, or something new your favourite films point to, and never one you've logged."
+                  : "Pick 2–5 movies you're in the mood for. We'll sniff out what they share and hunt down more like them."}
             </p>
             <div className="mt-6 sm:mt-8">
               <AppModes mode={appMode} onChange={setAppMode} />
@@ -418,7 +423,9 @@ export default function WolfpackPicks({ features }: { features: { ai: boolean; i
       </section>
 
       <main className="mx-auto max-w-6xl px-4 sm:px-6">
-        {appMode === "swipe" ? (
+        {appMode === "letterboxd" ? (
+          <LetterboxdPick ctx={swipeCtx} lb={lb} onImport={() => setLbOpen(true)} />
+        ) : appMode === "swipe" ? (
           <SwipeMode ctx={swipeCtx} resetSignal={swipeReset} onActive={setSwipeActive} />
         ) : (
         <>

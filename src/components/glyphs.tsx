@@ -265,3 +265,9 @@ export const RestartGlyph = (p: P) => (
     <path d="M4.5 4.5V9H9" />
   </svg>
 );
+export const BookmarkGlyph = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M6.5 4.5A1.5 1.5 0 0 1 8 3h8a1.5 1.5 0 0 1 1.5 1.5V21L12 17.2 6.5 21z" />
+  </svg>
+);
+export const HeartGlyph = RomanceGlyph;

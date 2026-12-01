@@ -8,7 +8,7 @@ import { SwipeHunt } from "./SwipeHunt";
 import type { Recommendation } from "./types";
 
 /** TMDB movie genres offered as starting points (TV Movie left out). */
-const GENRE_CHOICES: { id: number; name: string; Icon: ComponentType<SVGProps<SVGSVGElement>> }[] = [
+export const GENRE_CHOICES: { id: number; name: string; Icon: ComponentType<SVGProps<SVGSVGElement>> }[] = [
   { id: 28, name: "Action", Icon: G.ActionGlyph },
   { id: 12, name: "Adventure", Icon: G.AdventureGlyph },
   { id: 16, name: "Animation", Icon: G.AnimationGlyph },
@@ -29,7 +29,7 @@ const GENRE_CHOICES: { id: number; name: string; Icon: ComponentType<SVGProps<SV
   { id: 37, name: "Western", Icon: G.WesternGlyph },
 ];
 
-const ERA_CHOICES: { id: "" | "classic" | "8090" | "2000s" | "recent"; label: string }[] = [
+export const ERA_CHOICES: { id: "" | "classic" | "8090" | "2000s" | "recent"; label: string }[] = [
   { id: "", label: "Any era" },
   { id: "classic", label: "Classics" },
   { id: "8090", label: "80s & 90s" },

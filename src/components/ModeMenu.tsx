@@ -3,7 +3,7 @@
 import { PawPrint } from "./art";
 
 /** The site's top-level experiences. Add future games here. */
-export type AppMode = "pack" | "swipe";
+export type AppMode = "pack" | "swipe" | "letterboxd";
 
 interface ModeDef {
   id: AppMode | "night";
@@ -40,6 +40,19 @@ export const APP_MODES: ModeDef[] = [
     ),
   },
   {
+    id: "letterboxd",
+    title: "Letterboxd pick",
+    blurb: "From your watchlist and ratings",
+    badge: "New",
+    icon: (
+      <span aria-hidden="true" className="flex h-5 w-5 items-center justify-center gap-[3px]">
+        <span className="h-[5px] w-[5px] rounded-full bg-[#ff8000]" />
+        <span className="h-[5px] w-[5px] rounded-full bg-[#00e054]" />
+        <span className="h-[5px] w-[5px] rounded-full bg-[#40bcf4]" />
+      </span>
+    ),
+  },
+  {
     id: "night",
     title: "Pack night",
     blurb: "Pick with friends",
@@ -51,7 +64,7 @@ export const APP_MODES: ModeDef[] = [
 /** Tabs at the top of the page for choosing how to find a movie. */
 export function AppModes({ mode, onChange }: { mode: AppMode; onChange: (m: AppMode) => void }) {
   return (
-    <div role="tablist" aria-label="How do you want to find a movie?" className="grid gap-2 sm:grid-cols-3">
+    <div role="tablist" aria-label="How do you want to find a movie?" className="grid gap-2 sm:grid-cols-2">
       {APP_MODES.map((m) => {
         const active = m.id === mode;
         if (m.soon) {
