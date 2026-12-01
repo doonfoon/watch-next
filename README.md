@@ -48,9 +48,16 @@ Built with Next.js (App Router) + TypeScript + Tailwind, using data from [TMDB](
 
 A third way in: import your Letterboxd export (the .zip, read in the browser) and get one movie for tonight.
 
-- **From my watchlist:** a random slice of your watchlist is matched to TMDB, filtered (genre, length, era, your streaming services) and ranked by how strongly your favourite films point to it, then quality.
-- **Something new:** each film you rated 3.5★ or higher (or liked) "votes" for TMDB's recommendations of it, weighted by your stars. The most-recommended film you haven't logged wins, with a "because you loved…" reason.
-- Nothing you've logged is ever picked. "Pick again" skips what you've already been shown; "Seen it" adds it to your seen list.
+How the pick is scored (`src/lib/lbpick.ts`), a hybrid of three signals:
+
+1. **Personal taste weights.** Each rating is centred on your own average (a 4★ from a harsh rater counts more), likes add a little, recent ratings count more, and films you rated below average count against what they resemble.
+2. **Content profile.** Directors, lead cast, keywords, genres and decade from everything you rated, carrying those weights. Directors and keywords count most, genres least.
+3. **Collaborative votes.** TMDB's recommendations for each rated film are votes (disliked films vote against), damped by popularity so blockbusters don't win by default.
+
+Signals are normalised and blended (the watchlist leans on the profile, "Something new" on votes), the pick is a softmax draw from the top five, and runners-up are chosen to differ from it (MMR). If your favourites barely cover a chosen genre, the genre's best-loved films are added and ranked by your profile.
+
+- **From my watchlist:** a random slice of about 50 watchlist films, filtered by genre, length, era and streaming services.
+- **Something new:** candidates come from the votes, minus anything you've logged.
 
 Code: `src/lib/lbpick.ts`, `/api/lbpick`, `src/components/LetterboxdPick.tsx`. The import now also keeps ratings.csv, likes/films.csv and watchlist.csv.
 

@@ -11,13 +11,13 @@ import type { Recommendation } from "./types";
 
 type Lb = ReturnType<typeof useLetterboxd>;
 
-/** Rated and liked films, best first (a like nudges a film up). */
-function topFavorites<T extends { rating: number; liked?: boolean }>(films: T[], n = 80): T[] {
-  return [...films]
-    .map((f) => ({ f, s: f.rating + (f.liked ? 0.3 : 0) }))
-    .sort((a, b) => b.s - a.s)
-    .slice(0, n)
-    .map((x) => x.f);
+/** What we send about their ratings: their best 80, worst 20 and their overall average. */
+function ratingSample<T extends { rating: number; liked?: boolean }>(films: T[]) {
+  const sorted = [...films].sort((a, b) => b.rating + (b.liked ? 0.3 : 0) - (a.rating + (a.liked ? 0.3 : 0)));
+  const mean = films.reduce((a, f) => a + f.rating, 0) / Math.max(1, films.length);
+  const best = sorted.slice(0, 80);
+  const worst = sorted.slice(80).slice(-20);
+  return { rated: [...best, ...worst], meanRating: Math.round(mean * 100) / 100 };
 }
 type Source = "watchlist" | "new";
 
@@ -58,7 +58,8 @@ const runtime = (m: number | null) => (m ? `${Math.floor(m / 60)}h ${String(m % 
 export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: Lb; onImport: () => void }) {
   const ratings = useMemo(() => lb.data.ratings ?? [], [lb.data.ratings]);
   const watchlist = useMemo(() => lb.data.watchlist ?? [], [lb.data.watchlist]);
-  const lovedCount = ratings.filter((r) => r.rating >= 4).length;
+  const meanStars = ratings.length ? ratings.reduce((a, r) => a + r.rating, 0) / ratings.length : 0;
+  const lovedCount = ratings.filter((r) => r.rating > meanStars || r.liked).length;
   const [source, setSource] = useState<Source | null>(null); // null: watchlist if there is one
   const [genres, setGenres] = useState<number[]>([]);
   const [era, setEra] = useState<(typeof ERA_CHOICES)[number]["id"]>("");
@@ -91,7 +92,10 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
         body: JSON.stringify({
           source: src,
           watchlist: watchlist.map((w) => ({ title: w.title, year: w.year, added: w.added })),
-          favorites: topFavorites(ratings).map((r) => ({ title: r.title, year: r.year, rating: r.rating })),
+          ...(() => {
+            const { rated, meanRating } = ratingSample(ratings);
+            return { rated: rated.map((r) => ({ title: r.title, year: r.year, rating: r.rating, liked: r.liked, date: r.date })), meanRating };
+          })(),
           genres,
           era: era || undefined,
           maxRuntime: maxRuntime || undefined,
@@ -180,7 +184,7 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
           {(
             [
               ["watchlist", BookmarkGlyph, "From my watchlist", watchlist.length ? `${watchlist.length.toLocaleString()} films you saved` : "Nothing on your watchlist"],
-              ["new", HeartGlyph, "Something new", lovedCount ? `Based on ${lovedCount.toLocaleString()} films you rated 4 stars or more` : "Needs ratings in your export"],
+              ["new", HeartGlyph, "Something new", lovedCount ? `Based on ${lovedCount.toLocaleString()} films you rated above your average` : "Needs ratings in your export"],
             ] as const
           ).map(([id, Icon, title, sub]) => {
             const disabled = id === "watchlist" ? !watchlist.length : !lovedCount;

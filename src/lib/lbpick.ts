@@ -1,19 +1,30 @@
 // Letterboxd pick: one movie for tonight, chosen from the viewer's own Letterboxd export.
 //
-// Two sources:
-//  - "watchlist": something they already saved. We match a shuffled slice of the watchlist to
-//    TMDB, drop what fails the filters, and rank the rest by quality and fit with their taste.
-//  - "new": something they haven't logged. Each highly rated film "votes" for TMDB's
-//    recommendations of it, weighted by the stars given (item-based collaborative filtering);
-//    the films recommended by the most favourites win.
+// The engine is a hybrid recommender built from three signals:
 //
-// Their favourites (4★+ and likes) shape both: they supply the votes, and a watchlist film that
-// several favourites point to gets a boost and a "because you loved…" reason.
+// 1. Personal taste weights. Stars mean different things to different people (some rate
+//    everything 4★), so each rating is centred on the viewer's own average: a 4★ from a harsh
+//    rater counts more than a 4★ from a generous one, and films rated below their average count
+//    *against* what they resemble. Recent ratings weigh a little more than old ones.
+//
+// 2. Content profile. From every rated film we collect its directors, lead cast, TMDB keywords,
+//    genres and decade, each carrying the film's taste weight. A candidate scores by how much of
+//    that profile it shares: directors and keywords count most, genres least (nearly everything
+//    is a drama). This is what can rank a watchlist film nobody "recommended", and it gives
+//    specific reasons ("From Michael Mann, director of Heat and Collateral").
+//
+// 3. Collaborative votes. TMDB's "recommendations" for each rated film are votes, weighted by
+//    the taste weight and by rank in that list; disliked films vote against. Votes are damped by
+//    popularity so blockbusters don't win just by being recommended next to everything.
+//
+// Final score = votes + profile + a little quality, each normalised over the candidates. The pick
+// is drawn from the top few by a softmax (so "pick again" varies but stays good), and the
+// runners-up are chosen to differ from the pick and each other (MMR).
 
 import { getImdbRating, omdbEnabled } from "./omdb";
-import { buildCard, providerCanon, whereToWatch, type Recommendation } from "./recommend";
+import { buildCard, META_KEYWORDS, providerCanon, whereToWatch, type Recommendation } from "./recommend";
 import { inTitleSet, normalizeTitle } from "./titles";
-import { GENRES, getMovieDetails, searchMovies, type MovieDetails, type MovieSummary } from "./tmdb";
+import { discover, GENRES, getMovieDetails, searchMovies, type MovieDetails, type MovieSummary } from "./tmdb";
 
 export type PickSource = "watchlist" | "new";
 export type PickEra = "classic" | "8090" | "2000s" | "recent";
@@ -30,11 +41,20 @@ export interface PickFilm {
   year: string | null;
 }
 
+export interface RatedPickFilm extends PickFilm {
+  rating: number;
+  liked?: boolean;
+  /** When it was rated, YYYY-MM-DD. */
+  date?: string | null;
+}
+
 export interface PickRequest {
   source: PickSource;
   watchlist?: (PickFilm & { added?: string | null })[];
-  /** Rated or liked films, best first. Only 3.5★+ are used. */
-  favorites?: (PickFilm & { rating: number })[];
+  /** A sample of rated/liked films: the best ones plus the worst ones. */
+  rated?: RatedPickFilm[];
+  /** The viewer's average star rating over their whole export. */
+  meanRating?: number;
   genres?: number[];
   /** Minutes. */
   maxRuntime?: number;
@@ -45,7 +65,7 @@ export interface PickRequest {
   exclude?: number[];
   /** "title|year" keys of watched films. */
   excludeTitles?: string[];
-  /** Changes on each "pick again" so the watchlist sample and tie-breaks vary. */
+  /** Changes on each "pick again" so samples and the final draw vary. */
   seed?: number;
 }
 
@@ -53,13 +73,20 @@ export interface PickResult {
   pick: Recommendation | null;
   alternates: Recommendation[];
   notes: string[];
-  /** How many of the watchlist/candidates we looked at, for the "out of N" line. */
   considered: number;
 }
 
-const MAX_FAVORITES = 24;
+const LOVED_ALWAYS = 14; // best-rated films always used
+const LOVED_SAMPLED = 16; // plus a random draw of other films they rated above average
+const DISLIKED = 8;
 const WATCHLIST_SAMPLE = 48;
-const NEW_CANDIDATES = 30;
+const NEW_CANDIDATES = 40;
+
+/** How much each kind of shared feature says about taste. */
+const FEATURE_WEIGHT = { d: 2.4, c: 1.1, k: 1.0, g: 0.35, y: 0.3 } as const;
+type FeatureKind = keyof typeof FEATURE_WEIGHT;
+
+/* ------------------------------------------------------------------ helpers */
 
 function rng(seed: number) {
   let a = seed >>> 0 || 1;
@@ -96,6 +123,8 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 const yearOf = (d?: string | null) => (d ? Number(d.slice(0, 4)) : 0);
+const stars = (r: number) => "★".repeat(Math.floor(r)) + (r % 1 ? "½" : "");
+const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
 
 /** Find a Letterboxd film on TMDB: same title and year beats close year beats first hit. */
 export async function matchFilm(f: PickFilm): Promise<MovieSummary | null> {
@@ -116,18 +145,16 @@ export async function matchFilm(f: PickFilm): Promise<MovieSummary | null> {
   }
 }
 
-/** 0–100: well rated with enough votes to trust it. */
+/** 0–1: well rated with enough votes to trust it. */
 function quality(m: { vote_average?: number; vote_count?: number }): number {
   const va = m.vote_average ?? 0;
   const votes = m.vote_count ?? 0;
-  return Math.max(0, Math.min(100, 45 + (va - 6.3) * 14 + Math.min(12, Math.log10(votes + 1) * 3)));
+  return Math.max(0, Math.min(1, (45 + (va - 6.3) * 14 + Math.min(12, Math.log10(votes + 1) * 3)) / 100));
 }
-
-const stars = (r: number) => "★".repeat(Math.floor(r)) + (r % 1 ? "½" : "");
 
 function passes(d: MovieDetails, req: PickRequest, genreIds: number[]): string | null {
   if (genreIds.length && !genreIds.every((g) => d.genres?.some((x) => x.id === g))) return "genre";
-  if (req.maxRuntime && (!d.runtime || d.runtime > req.maxRuntime)) return "runtime";
+  if (req.maxRuntime && (!d.runtime || d.runtime > req.maxRuntime)) return "length";
   if (req.era) {
     const [lo, hi] = PICK_ERAS[req.era];
     const y = yearOf(d.release_date);
@@ -146,6 +173,28 @@ function sinceLine(added?: string | null): string | null {
   return `On your watchlist for ${Math.round(days / 365)} years`;
 }
 
+/* --------------------------------------------------------------- features */
+
+type Feature = { key: string; kind: FeatureKind; label: string };
+
+function featuresOf(d: MovieDetails): Feature[] {
+  const out: Feature[] = [];
+  for (const c of d.credits?.crew ?? []) if (c.job === "Director") out.push({ key: `d${c.id}`, kind: "d", label: c.name });
+  for (const c of [...(d.credits?.cast ?? [])].sort((a, b) => a.order - b.order).slice(0, 4)) out.push({ key: `c${c.id}`, kind: "c", label: c.name });
+  for (const k of (d.keywords?.keywords ?? []).filter((k) => !META_KEYWORDS.has(k.name.toLowerCase())).slice(0, 14)) {
+    out.push({ key: `k${k.id}`, kind: "k", label: k.name });
+  }
+  for (const g of d.genres ?? []) out.push({ key: `g${g.id}`, kind: "g", label: g.name });
+  const y = yearOf(d.release_date);
+  if (y) out.push({ key: `y${Math.floor(y / 10)}`, kind: "y", label: `${Math.floor(y / 10) * 10}s` });
+  return out;
+}
+
+/** Profile entry: summed taste weight plus the rated films that contributed it (for reasons). */
+type ProfileEntry = { w: number; n: number; films: { title: string; rating: number; w: number }[] };
+
+/* ------------------------------------------------------------------ engine */
+
 export async function letterboxdPick(req: PickRequest): Promise<PickResult> {
   const notes: string[] = [];
   const rand = rng(req.seed ?? Date.now());
@@ -154,80 +203,117 @@ export async function letterboxdPick(req: PickRequest): Promise<PickResult> {
   const watched = new Set(req.excludeTitles ?? []);
   const services = new Set(req.region ? (req.services ?? []) : []);
 
-  // Favourites, matched to TMDB with their recommendations attached: the taste signal.
-  // The best-rated dozen always count; the rest are a random draw, so big diaries still vary.
-  const allFavs = (req.favorites ?? []).filter((f) => f.rating >= 3.5);
-  const favs = [...allFavs.slice(0, 12), ...shuffle(allFavs.slice(12), rand)].slice(0, MAX_FAVORITES);
-  const [canon, favDetails] = await Promise.all([
+  /* 1. Taste weights, centred on the viewer's own average and favouring recent ratings. */
+  const ratedIn = (req.rated ?? []).filter((f) => f.rating > 0);
+  const mean = req.meanRating && req.meanRating > 0 ? req.meanRating : ratedIn.reduce((a, f) => a + f.rating, 0) / Math.max(1, ratedIn.length) || 3.5;
+  const weightOf = (f: RatedPickFilm) => {
+    const centred = f.rating - mean + (f.liked ? 0.35 : 0);
+    const ageYears = f.date ? (Date.now() - Date.parse(f.date)) / 31_557_600_000 : 2;
+    const recency = Number.isFinite(ageYears) ? 0.65 + 0.35 * Math.exp(-Math.max(0, ageYears) / 3) : 0.8;
+    return Math.max(-2, Math.min(2.5, centred)) * recency;
+  };
+  const byRating = [...ratedIn].sort((a, b) => b.rating + (b.liked ? 0.3 : 0) - (a.rating + (a.liked ? 0.3 : 0)));
+  const above = byRating.filter((f) => weightOf(f) > 0.15);
+  const loved = [...above.slice(0, LOVED_ALWAYS), ...shuffle(above.slice(LOVED_ALWAYS), rand).slice(0, LOVED_SAMPLED)];
+  const disliked = byRating.filter((f) => weightOf(f) < -0.6).slice(-DISLIKED);
+  const sample = [...loved, ...disliked];
+
+  const [canon, ratedDetails] = await Promise.all([
     providerCanon(req.region),
-    mapLimit(favs, 8, async (f) => {
+    mapLimit(sample, 8, async (f) => {
       const m = await matchFilm(f);
       const d = m ? await getMovieDetails(m.id, ["recommendations"]).catch(() => null) : null;
-      return d ? { fav: f, d } : null;
+      return d ? { f, d, w: weightOf(f) } : null;
     }),
   ]);
-  const favourites = favDetails.filter((x): x is NonNullable<typeof x> => x !== null);
-  const favIds = new Set(favourites.map((x) => x.d.id));
+  const rated = ratedDetails.filter((x): x is NonNullable<typeof x> => x !== null);
+  const ratedIds = new Set(rated.map((x) => x.d.id));
+  const lovedCount = rated.filter((x) => x.w > 0).length;
 
-  // votes[id] = how strongly the viewer's favourites point at a film, and which ones do.
-  const votes = new Map<number, { score: number; from: { title: string; rating: number }[]; summary: MovieSummary }>();
-  for (const { fav, d } of favourites) {
-    // Favourites in the chosen genre count double: they say more about tonight's mood.
-    const inGenre = genreIds.length && genreIds.some((g) => d.genres?.some((x) => x.id === g));
-    const weight = (fav.rating - 3) * (inGenre ? 2 : 1);
+  /* 2. Content profile. */
+  const profile = new Map<string, ProfileEntry>();
+  const labels = new Map<string, Feature>();
+  for (const { f, d, w } of rated) {
+    for (const ft of featuresOf(d)) {
+      labels.set(ft.key, ft);
+      const e = profile.get(ft.key) ?? { w: 0, n: 0, films: [] };
+      e.w += w;
+      e.n++;
+      e.films.push({ title: d.title, rating: f.rating, w });
+      profile.set(ft.key, e);
+    }
+  }
+  // Features that turn up in most of their films (a favourite genre) are less telling than rare,
+  // repeated ones (a director): shrink by how common they are among everything rated.
+  const total = Math.max(1, rated.length);
+  const contentOf = (d: MovieDetails) => {
+    let s = 0;
+    const hits: { ft: Feature; e: ProfileEntry; contrib: number }[] = [];
+    const feats = featuresOf(d);
+    for (const ft of feats) {
+      const e = profile.get(ft.key);
+      if (!e) continue;
+      const commonness = e.n / total;
+      const contrib = e.w * FEATURE_WEIGHT[ft.kind] * (1 - 0.6 * commonness);
+      s += contrib;
+      hits.push({ ft, e, contrib });
+    }
+    return { score: s / Math.sqrt(Math.max(4, feats.length)), hits };
+  };
+
+  /* 3. Collaborative votes from TMDB recommendations. */
+  const votes = new Map<number, { score: number; from: { title: string; rating: number; w: number }[]; summary: MovieSummary }>();
+  for (const { f, d, w } of rated) {
+    const inGenre = genreIds.length > 0 && genreIds.some((g) => d.genres?.some((x) => x.id === g));
+    const weight = w * (inGenre && w > 0 ? 1.6 : 1);
     for (const [rank, r] of (d.recommendations?.results ?? []).slice(0, 20).entries()) {
       const v = votes.get(r.id) ?? { score: 0, from: [], summary: r };
       v.score += weight * (1 - rank / 30);
-      if (v.from.length < 3 || weight > 1) v.from.push({ title: d.title, rating: fav.rating });
+      if (w > 0) v.from.push({ title: d.title, rating: f.rating, w });
       votes.set(r.id, v);
     }
   }
+  // Popular films get recommended next to everything; damp them so the vote means something.
+  const voteOf = (id: number) => {
+    const v = votes.get(id);
+    if (!v) return 0;
+    return v.score / (1 + 0.12 * Math.log10((v.summary.vote_count ?? 0) + 10));
+  };
 
   const isWatched = (m: { title: string; original_title?: string; release_date?: string }) => {
     const y = m.release_date?.slice(0, 4) ?? null;
     return watched.size > 0 && (inTitleSet(watched, m.title, y) || (m.original_title ? inTitleSet(watched, m.original_title, y) : false));
   };
-
   const watchlistKeys = new Set((req.watchlist ?? []).map((f) => `${normalizeTitle(f.title)}|${f.year ?? ""}`));
 
-  type Cand = { d: MovieDetails; score: number; reasons: string[] };
+  /* Gather candidates. */
+  type Cand = { d: MovieDetails; added: string | null; vote: number; content: ReturnType<typeof contentOf> };
   const cands: Cand[] = [];
   const rejected: Record<string, number> = {};
   let considered = 0;
-
-  const because = (id: number): string | null => {
-    const v = votes.get(id);
-    if (!v || !v.from.length) return null;
-    const top = [...v.from].sort((a, b) => b.rating - a.rating).slice(0, 2);
-    return `Because you loved ${top.map((f) => `${f.title} (${stars(f.rating)})`).join(" and ")}`;
+  const consider = (d: MovieDetails, added: string | null) => {
+    considered++;
+    const why = passes(d, req, genreIds);
+    if (why) {
+      rejected[why] = (rejected[why] ?? 0) + 1;
+      return;
+    }
+    cands.push({ d, added, vote: voteOf(d.id), content: contentOf(d) });
   };
 
   if (req.source === "watchlist") {
-    const list = req.watchlist ?? [];
-    if (!list.length) return { pick: null, alternates: [], notes: ["Your watchlist is empty in this export."], considered: 0 };
-    // Look at a fresh random slice each time, so "pick again" can reach the whole list.
-    const sample = shuffle(list, rand).slice(0, WATCHLIST_SAMPLE);
-    const matched = await mapLimit(sample, 8, async (f) => {
+    const wl = req.watchlist ?? [];
+    if (!wl.length) return { pick: null, alternates: [], notes: ["Your watchlist is empty in this export."], considered: 0 };
+    const sampleWl = shuffle(wl, rand).slice(0, WATCHLIST_SAMPLE);
+    const matched = await mapLimit(sampleWl, 8, async (f) => {
       const m = await matchFilm(f);
-      if (!m || exclude.has(m.id)) return null;
+      if (!m || exclude.has(m.id) || ratedIds.has(m.id)) return null;
       const d = await getMovieDetails(m.id).catch(() => null);
       return d ? { d, added: f.added ?? null } : null;
     });
-    for (const x of matched) {
-      if (!x) continue;
-      considered++;
-      const why = passes(x.d, req, genreIds);
-      if (why) {
-        rejected[why] = (rejected[why] ?? 0) + 1;
-        continue;
-      }
-      const v = votes.get(x.d.id);
-      const reasons = [because(x.d.id), sinceLine(x.added)].filter((r): r is string => Boolean(r));
-      // Taste fit matters most; quality breaks ties; a little randomness keeps rerolls fresh.
-      cands.push({ d: x.d, score: (v ? Math.min(40, v.score * 6) : 0) + quality(x.d) * 0.6 + rand() * 18, reasons });
-    }
+    for (const x of matched) if (x) consider(x.d, x.added);
   } else {
-    if (!favourites.length) {
+    if (!lovedCount) {
       return {
         pick: null,
         alternates: [],
@@ -235,73 +321,149 @@ export async function letterboxdPick(req: PickRequest): Promise<PickResult> {
         considered: 0,
       };
     }
-    const ranked = [...votes.entries()]
-      .filter(([id, v]) => !favIds.has(id) && !exclude.has(id) && !isWatched(v.summary) && (v.summary.vote_count ?? 0) >= 300)
-      .sort((a, b) => b[1].score - a[1].score)
-      .slice(0, NEW_CANDIDATES * 2);
-    // Quick filters on the summary before paying for details.
-    const pre = ranked.filter(([, v]) => {
-      if (genreIds.length && !genreIds.every((g) => v.summary.genre_ids?.includes(g))) return false;
-      if (req.era) {
+    const pre = [...votes.entries()]
+      .filter(([id, v]) => !ratedIds.has(id) && !exclude.has(id) && !isWatched(v.summary) && (v.summary.vote_count ?? 0) >= 300)
+      .filter(([, v]) => !genreIds.length || genreIds.every((g) => v.summary.genre_ids?.includes(g)))
+      .filter(([, v]) => {
+        if (!req.era) return true;
         const [lo, hi] = PICK_ERAS[req.era];
         const y = yearOf(v.summary.release_date);
-        if (y < lo || y > hi) return false;
-      }
-      return true;
-    });
-    const details = await mapLimit(pre.slice(0, NEW_CANDIDATES), 8, ([id]) => getMovieDetails(id).catch(() => null));
-    details.forEach((d, i) => {
-      if (!d) return;
-      considered++;
-      const why = passes(d, req, genreIds);
-      if (why) {
-        rejected[why] = (rejected[why] ?? 0) + 1;
-        return;
-      }
-      const v = pre[i][1];
-      const saved = inTitleSet(watchlistKeys, d.title, d.release_date?.slice(0, 4));
-      cands.push({
-        d,
-        // Already on their watchlist: a small nudge, since they wanted it once.
-        score: Math.min(60, v.score * 6) + quality(d) * 0.4 + rand() * 12 + (saved ? 6 : 0),
-        reasons: [because(d.id), saved ? "It's on your watchlist too" : null].filter((r): r is string => Boolean(r)),
-      });
-    });
+        return y >= lo && y <= hi;
+      })
+      .sort((a, b) => voteOf(b[0]) - voteOf(a[0]))
+      .filter(([id]) => voteOf(id) > 0)
+      .slice(0, NEW_CANDIDATES);
+    // Favourites rarely cover every genre. When they point to too little here, top up with the
+    // genre's best-loved films; the taste profile (directors, cast, themes) still ranks them.
+    let extra: MovieSummary[] = [];
+    if (pre.length < 8) {
+      const [lo, hi] = req.era ? PICK_ERAS[req.era] : [undefined, undefined];
+      const opts = { genreIds, genresAll: true, minVotes: 800, minYear: lo || undefined, maxYear: hi && hi < 9999 ? hi : undefined };
+      const pages = await Promise.all([
+        discover({ ...opts, sortBy: "vote_count.desc", page: 1 }).catch(() => []),
+        discover({ ...opts, sortBy: "vote_average.desc", page: 1 }).catch(() => []),
+      ]);
+      const have = new Set(pre.map(([id]) => id));
+      extra = shuffle(
+        pages.flat().filter((m) => !have.has(m.id) && !ratedIds.has(m.id) && !exclude.has(m.id) && !isWatched(m)),
+        rand,
+      ).slice(0, NEW_CANDIDATES - pre.length);
+      extra = [...new Map(extra.map((m) => [m.id, m])).values()];
+    }
+    const details = await mapLimit([...pre.map(([id]) => id), ...extra.map((m) => m.id)], 8, (id) => getMovieDetails(id).catch(() => null));
+    for (const d of details) if (d) consider(d, null);
   }
 
-  // Where to watch (and the "only my services" filter) last, on the ranked list.
-  cands.sort((a, b) => b.score - a.score);
-  const results: Recommendation[] = [];
+  /* Score: each signal normalised over the candidates, then blended. */
+  const maxOf = (xs: number[]) => Math.max(1e-6, ...xs);
+  const vMax = maxOf(cands.map((c) => c.vote));
+  const cMax = maxOf(cands.map((c) => Math.abs(c.content.score)));
+  const mix = req.source === "watchlist" ? { v: 0.35, c: 0.5, q: 0.15 } : { v: 0.5, c: 0.35, q: 0.15 };
+  const scored = cands
+    .map((c) => {
+      const saved = req.source === "new" && inTitleSet(watchlistKeys, c.d.title, c.d.release_date?.slice(0, 4));
+      const s = mix.v * (c.vote / vMax) + mix.c * (c.content.score / cMax) + mix.q * quality(c.d) + (saved ? 0.05 : 0);
+      return { ...c, s, saved };
+    })
+    .sort((a, b) => b.s - a.s);
+
+  /* Where to watch filter, on the ranked list. */
   let offService = 0;
-  for (const c of cands) {
-    if (results.length >= 4) break;
+  const eligible: (typeof scored[number] & { watch: ReturnType<typeof whereToWatch> })[] = [];
+  for (const c of scored) {
+    if (eligible.length >= 12) break;
     const watch = whereToWatch(c.d, req.region, canon);
     if (services.size && !(watch?.stream ?? []).some((p) => services.has(p.id))) {
       offService++;
       continue;
     }
-    results.push(buildCard(c.d, { score: Math.round(c.score), reasons: c.reasons.length ? c.reasons : [], imdbRating: null, watch }));
+    eligible.push({ ...c, watch });
   }
 
-  // IMDb for the winner only (OMDb's free key allows 1,000 lookups a day).
-  if (results[0] && omdbEnabled()) {
-    const d = cands.find((c) => c.d.id === results[0].id)!.d;
-    results[0] = { ...results[0], imdbRating: await getImdbRating(d.imdb_id).catch(() => null) };
-  }
-
-  if (!results.length) {
-    const parts = [
-      rejected.genre && "genre",
-      rejected.runtime && "length",
-      rejected.era && "era",
-      offService && "streaming services",
-    ].filter(Boolean);
+  if (!eligible.length) {
+    const parts = [rejected.genre && "genre", rejected.length && "length", rejected.era && "era", offService && "streaming services"].filter(
+      (x): x is string => Boolean(x),
+    );
     notes.push(
       parts.length
-        ? `Nothing matched your ${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0]} filter${parts.length > 1 ? "s" : ""}${req.source === "watchlist" ? " in this batch" : ""}. Try loosening one.`
+        ? `Nothing matched your ${list(parts)} filter${parts.length > 1 ? "s" : ""}${req.source === "watchlist" ? " in this batch" : ""}. Try loosening one.`
         : "We couldn't find a pick this time. Try again or loosen a filter.",
     );
+    return { pick: null, alternates: [], notes, considered };
   }
-  if (favs.length && !favourites.length) notes.push("We couldn't match your rated films on TMDB, so this pick isn't tailored.");
-  return { pick: results[0] ?? null, alternates: results.slice(1), notes, considered };
+
+  /* The pick: softmax draw from the top five, so rerolls vary but stay strong. */
+  const top = eligible.slice(0, 5);
+  const temp = 0.06;
+  const ws = top.map((c) => Math.exp((c.s - top[0].s) / temp));
+  let r = rand() * ws.reduce((a, b) => a + b, 0);
+  let pickIdx = 0;
+  for (; pickIdx < ws.length - 1; pickIdx++) {
+    r -= ws[pickIdx];
+    if (r <= 0) break;
+  }
+  const chosen = [eligible[pickIdx]];
+
+  /* Runners-up: good, but different from what's already chosen (maximal marginal relevance). */
+  const keysOf = new Map(eligible.map((c) => [c.d.id, new Set(featuresOf(c.d).filter((f) => f.kind !== "y").map((f) => f.key))]));
+  const sim = (a: number, b: number) => {
+    const A = keysOf.get(a)!;
+    const B = keysOf.get(b)!;
+    let inter = 0;
+    for (const k of A) if (B.has(k)) inter++;
+    return inter / Math.max(1, A.size + B.size - inter);
+  };
+  while (chosen.length < 4) {
+    let best: (typeof eligible)[number] | null = null;
+    let bestVal = -Infinity;
+    for (const c of eligible) {
+      if (chosen.includes(c)) continue;
+      const val = c.s - 0.35 * Math.max(...chosen.map((x) => sim(x.d.id, c.d.id)));
+      if (val > bestVal) {
+        bestVal = val;
+        best = c;
+      }
+    }
+    if (!best) break;
+    chosen.push(best);
+  }
+
+  /* Reasons, most specific first. */
+  const reasonsFor = (c: (typeof eligible)[number]): string[] => {
+    const out: string[] = [];
+    const pos = c.content.hits.filter((h) => h.contrib > 0 && h.e.w > 0).sort((a, b) => b.contrib - a.contrib);
+    const fans = (h: (typeof pos)[number]) =>
+      [...h.e.films]
+        .filter((f) => f.w > 0 && normalizeTitle(f.title) !== normalizeTitle(c.d.title))
+        .sort((a, b) => b.rating - a.rating)
+        .map((f) => f.title);
+    const dir = pos.find((h) => h.ft.kind === "d" && fans(h).length);
+    if (dir) out.push(`From ${dir.ft.label}, director of ${list(fans(dir).slice(0, 2))}`);
+    const cast = pos.find((h) => h.ft.kind === "c" && fans(h).length >= 2);
+    if (cast && out.length < 2) out.push(`With ${cast.ft.label}, who's in ${fans(cast).length} films you rate highly`);
+    const v = votes.get(c.d.id);
+    if (v && v.from.length && out.length < 2) {
+      const best = [...v.from].sort((a, b) => b.rating - a.rating).slice(0, 2);
+      out.push(`Because you loved ${list(best.map((f) => `${f.title} (${stars(f.rating)})`))}`);
+    }
+    const themes = pos.filter((h) => h.ft.kind === "k" && h.e.n >= 2).slice(0, 2);
+    if (themes.length && out.length < 2) {
+      out.push(`Themes you keep rating highly: ${list(themes.map((h) => h.ft.label.toLowerCase()))}`);
+    }
+    if (!out.length && req.source === "new") {
+      const g = c.d.genres?.find((x) => genreIds.includes(x.id))?.name ?? c.d.genres?.[0]?.name;
+      out.push(`One of the best-loved ${g ? g.toLowerCase() + " films" : "films"} you haven't logged`);
+    }
+    if (c.saved) out.push("It's on your watchlist too");
+    const since = req.source === "watchlist" ? sinceLine(c.added) : null;
+    if (since) out.push(since);
+    return out.slice(0, 3);
+  };
+
+  const results = chosen.map((c) =>
+    buildCard(c.d, { score: Math.round(c.s * 100), reasons: reasonsFor(c), imdbRating: null, watch: c.watch }),
+  );
+  if (omdbEnabled()) results[0] = { ...results[0], imdbRating: await getImdbRating(chosen[0].d.imdb_id).catch(() => null) };
+  if (sample.length && !rated.length) notes.push("We couldn't match your rated films on TMDB, so this pick isn't tailored.");
+  return { pick: results[0], alternates: results.slice(1), notes, considered };
 }

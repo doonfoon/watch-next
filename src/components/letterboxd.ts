@@ -13,9 +13,11 @@ export interface LbFilm {
 }
 
 export interface RatedFilm extends LbFilm {
-  /** Letterboxd stars, 0.5–5. Liked-but-unrated films count as 4. */
+  /** Letterboxd stars, 0.5–5. Liked-but-unrated films count as half a star above the viewer's average. */
   rating: number;
   liked?: boolean;
+  /** When it was rated, YYYY-MM-DD. */
+  date?: string | null;
 }
 
 export interface WatchlistFilm extends LbFilm {
@@ -111,7 +113,7 @@ function column(header: string[], name: string) {
 function ratedFromCsv(text: string, liked: boolean): RatedFilm[] {
   const [header, ...rows] = parseCsv(text);
   if (!header) return [];
-  const [name, year, rating] = [column(header, "name"), column(header, "year"), column(header, "rating")];
+  const [name, year, rating, date] = [column(header, "name"), column(header, "year"), column(header, "rating"), column(header, "date")];
   if (name < 0) return [];
   return rows
     .map((r) => ({
@@ -119,6 +121,7 @@ function ratedFromCsv(text: string, liked: boolean): RatedFilm[] {
       year: year >= 0 ? (r[year] ?? "").trim() || null : null,
       rating: rating >= 0 ? Number(r[rating]) || 0 : 0,
       liked,
+      date: date >= 0 ? (r[date] ?? "").trim().slice(0, 10) || null : null,
     }))
     .filter((f) => f.title && (f.rating > 0 || liked));
 }
@@ -185,6 +188,7 @@ export async function readLetterboxdExport(
         rated.set(k, {
           ...f,
           rating: prev?.rating || f.rating,
+          date: prev?.date || f.date,
           liked: Boolean(prev?.liked || f.liked),
         });
       }
@@ -201,7 +205,10 @@ export async function readLetterboxdExport(
   if (!films.length && !watchlist.length) {
     throw new LetterboxdImportError("No films found in that file. Is it the right export?");
   }
-  const ratings = [...rated.values()].map((f) => ({ ...f, rating: f.rating || 4 }));
+  const realRatings = [...rated.values()].filter((f) => f.rating > 0);
+  const avg = realRatings.reduce((a, f) => a + f.rating, 0) / Math.max(1, realRatings.length) || 3.5;
+  // A like with no stars: treat it as a bit above their own average.
+  const ratings = [...rated.values()].map((f) => ({ ...f, rating: f.rating || Math.min(5, Math.round((avg + 0.5) * 2) / 2) }));
   // A single watchlist.csv on its own is fine too: there's just nothing to hide.
   const watchedKeys = new Set(films.map((f) => titleKey(f.title, f.year)));
   watchlist = watchlist.filter((f) => !watchedKeys.has(titleKey(f.title, f.year)));

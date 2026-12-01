@@ -9,7 +9,7 @@ const film = (x: unknown) => {
   return typeof f?.title === "string" && f.title.length < 300 ? { title: f.title, year: typeof f.year === "string" ? f.year.slice(0, 4) : null } : null;
 };
 
-/** POST /api/lbpick { source, watchlist?, favorites?, genres?, maxRuntime?, era?, region?, services?, exclude?, excludeTitles?, seed? } */
+/** POST /api/lbpick { source, watchlist?, rated?, meanRating?, genres?, maxRuntime?, era?, region?, services?, exclude?, excludeTitles?, seed? } */
 export async function POST(req: Request) {
   let body: Record<string, unknown>;
   try {
@@ -29,14 +29,18 @@ export async function POST(req: Request) {
         return f ? { ...f, added: typeof added === "string" ? added.slice(0, 10) : null } : null;
       })
       .filter((x): x is NonNullable<typeof x> => x !== null),
-    favorites: (Array.isArray(body.favorites) ? body.favorites : [])
-      .slice(0, 80)
+    rated: (Array.isArray(body.rated) ? body.rated : [])
+      .slice(0, 120)
       .map((x) => {
         const f = film(x);
-        const rating = Number((x as { rating?: unknown })?.rating);
-        return f && rating > 0 && rating <= 5 ? { ...f, rating } : null;
+        const r = x as { rating?: unknown; liked?: unknown; date?: unknown };
+        const rating = Number(r?.rating);
+        return f && rating > 0 && rating <= 5
+          ? { ...f, rating, liked: r.liked === true, date: typeof r.date === "string" ? r.date.slice(0, 10) : null }
+          : null;
       })
       .filter((x): x is NonNullable<typeof x> => x !== null),
+    meanRating: typeof body.meanRating === "number" && body.meanRating > 0 && body.meanRating <= 5 ? body.meanRating : undefined,
     genres: nums(body.genres, 2),
     maxRuntime: Number.isInteger(body.maxRuntime) ? (body.maxRuntime as number) : undefined,
     era: typeof body.era === "string" && body.era in PICK_ERAS ? (body.era as PickRequest["era"]) : undefined,
