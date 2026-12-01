@@ -69,7 +69,11 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
   const [result, setResult] = useState<{ pick: Recommendation; alternates: Recommendation[] } | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** Everything put on screen this visit (pick and runners-up): never shown twice. */
   const [shown, setShown] = useState<number[]>([]);
+  /** Shown films the viewer moved past since the filters last changed: mild "not this" feedback. */
+  const [passed, setPassed] = useState<{ key: string; ids: number[] }>({ key: "", ids: [] });
+  const [seenNow, setSeenNow] = useState<number[]>([]);
   const [revealKey, setRevealKey] = useState(0);
 
   const hasExport = lb.data.films.length > 0 || watchlist.length > 0;
@@ -77,14 +81,25 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
   const wanted: Source = source ?? (watchlist.length ? "watchlist" : "new");
   const src: Source = wanted === "watchlist" && !watchlist.length ? "new" : wanted === "new" && !lovedCount ? "watchlist" : wanted;
 
-  async function pick(again = false) {
+  const filterKey = JSON.stringify([src, genres, era, maxRuntime]);
+
+  /**
+   * Every pick skips what's already been shown. Moving past a result (Pick again / Pick a new one)
+   * also tells the server what you passed on, so the next batch leans away from what they shared.
+   * Changing a filter starts that feedback over; "Seen it" films aren't counted as passed.
+   */
+  async function pick(opts: { seen?: number } = {}) {
     setLoading(true);
     setError(null);
     setNotes([]);
     setLine(0);
     const ticker = setInterval(() => setLine((l) => l + 1), 1400);
-    const skip = again ? shown : [];
-    if (!again) setShown([]);
+    const onScreen = result ? [result.pick.id, ...result.alternates.map((a) => a.id)] : [];
+    const seen = opts.seen !== undefined ? [...seenNow, opts.seen] : seenNow;
+    if (opts.seen !== undefined) setSeenNow(seen);
+    const prevPassed = passed.key === filterKey ? passed.ids : [];
+    const nowPassed = [...new Set([...prevPassed, ...onScreen])].filter((id) => !seen.includes(id));
+    setPassed({ key: filterKey, ids: nowPassed });
     try {
       const res = await fetch("/api/lbpick", {
         method: "POST",
@@ -101,7 +116,8 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
           maxRuntime: maxRuntime || undefined,
           region: ctx.region,
           services: ctx.services,
-          exclude: [...ctx.excludeIds(), ...skip],
+          exclude: [...new Set([...ctx.excludeIds(), ...shown, ...seen])],
+          passed: nowPassed,
           // Always leave out what they've logged, even if "hide watched" is off elsewhere.
           excludeTitles: lb.keys(),
           seed: Math.floor(Math.random() * 2 ** 31),
@@ -111,8 +127,9 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
       if (!res.ok) throw new Error(json.error ?? "Something went wrong");
       setNotes(json.notes ?? []);
       if (json.pick) {
-        setResult({ pick: json.pick, alternates: json.alternates ?? [] });
-        setShown((s) => [...s, json.pick.id]);
+        const r = { pick: json.pick as Recommendation, alternates: (json.alternates ?? []) as Recommendation[] };
+        setResult(r);
+        setShown((s) => [...new Set([...s, r.pick.id, ...r.alternates.map((a) => a.id)])]);
         setRevealKey((k) => k + 1);
       } else setResult(null);
     } catch (e) {
@@ -123,10 +140,16 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
     }
   }
 
+  function startFresh() {
+    setShown([]);
+    setPassed({ key: "", ids: [] });
+    setSeenNow([]);
+    setNotes([]);
+  }
+
   function promote(alt: Recommendation) {
     if (!result) return;
     setResult({ pick: alt, alternates: [result.pick, ...result.alternates.filter((a) => a.id !== alt.id)] });
-    setShown((s) => [...s, alt.id]);
     setRevealKey((k) => k + 1);
   }
 
@@ -262,7 +285,7 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
         <div className="mt-5 flex flex-wrap gap-2 border-t border-white/[0.06] pt-5">{ctx.filterButtons}</div>
 
         <button
-          onClick={() => pick(false)}
+          onClick={() => pick()}
           disabled={loading}
           className="mt-5 inline-flex items-center gap-3 rounded-2xl bg-amber-glow-400 px-6 py-3 font-display text-lg font-semibold text-night-950 shadow-lg shadow-amber-glow-400/20 transition hover:bg-amber-glow-300 active:scale-[0.98] disabled:opacity-70"
         >
@@ -287,6 +310,14 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
           {notes.map((n) => (
             <p key={n}>{n}</p>
           ))}
+          {shown.length > 0 && (
+            <p className="mt-3 text-sm text-mist-400">
+              You&apos;ve passed on {shown.length} film{shown.length === 1 ? "" : "s"} so far, and those are skipped.{" "}
+              <button onClick={startFresh} className="font-semibold text-amber-glow-300 underline-offset-4 hover:underline">
+                Let them back in
+              </button>
+            </p>
+          )}
         </div>
       )}
 
@@ -356,7 +387,7 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
                     </a>
                   )}
                   <button
-                    onClick={() => pick(true)}
+                    onClick={() => pick()}
                     className="inline-flex items-center gap-2 rounded-xl border border-white/15 px-4 py-2.5 text-sm font-semibold text-mist-100 transition hover:border-white/30 active:scale-95"
                   >
                     <RestartGlyph className="h-4 w-4" /> Pick again
@@ -364,7 +395,7 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
                   <button
                     onClick={() => {
                       ctx.rememberSeen(result.pick);
-                      pick(true);
+                      pick({ seen: result.pick.id });
                     }}
                     className="inline-flex items-center gap-2 rounded-xl border border-white/15 px-4 py-2.5 text-sm text-mist-300 transition hover:border-white/30 hover:text-mist-100 active:scale-95"
                   >
@@ -393,7 +424,9 @@ export function LetterboxdPick({ ctx, lb, onImport }: { ctx: SwipeContext; lb: L
 
           {result.alternates.length > 0 && (
             <div className="mt-6">
-              <p className="text-sm text-mist-400">Not feeling it? Close runners-up:</p>
+              <p className="text-sm text-mist-400">
+                Not feeling it? Close runners-up. Or hit Pick again: we&apos;ll skip all four and lean away from what they share.
+              </p>
               <div className="mt-3 grid grid-cols-3 gap-3 sm:max-w-xl">
                 {result.alternates.map((a, i) => (
                   <button

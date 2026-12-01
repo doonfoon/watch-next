@@ -63,6 +63,9 @@ export interface PickRequest {
   services?: number[];
   /** TMDB ids already shown or marked seen. */
   exclude?: number[];
+  /** Films shown this session that the viewer moved past (picks and runners-up). Mild negative
+   *  feedback: steer away from what they share, without forgetting overall taste. */
+  passed?: number[];
   /** "title|year" keys of watched films. */
   excludeTitles?: string[];
   /** Changes on each "pick again" so samples and the final draw vary. */
@@ -81,6 +84,22 @@ const LOVED_SAMPLED = 16; // plus a random draw of other films they rated above 
 const DISLIKED = 8;
 const WATCHLIST_SAMPLE = 48;
 const NEW_CANDIDATES = 40;
+
+/**
+ * TMDB keywords so common they say little about taste ("murder" is on thousands of films).
+ * They still count a little in the profile, but never become a reason.
+ */
+const GENERIC_KEYWORDS = new Set([
+  "murder", "death", "love", "friendship", "revenge", "violence", "police", "family", "betrayal", "money",
+  "husband wife relationship", "father son relationship", "mother daughter relationship", "father daughter relationship",
+  "mother son relationship", "brother brother relationship", "sister sister relationship", "brother sister relationship",
+  "new york city", "los angeles, california", "london, england", "paris, france", "small town", "suburb",
+  "love affair", "romance", "dying and death", "male friendship", "female friendship", "teenager", "high school",
+  "coming of age", "kidnapping", "investigation", "detective", "dark comedy", "duringcreditsstinger", "woman director",
+  "gun", "shootout", "car crash", "explosion", "drugs", "alcohol", "sex", "nudity", "dream", "loss of loved one",
+  "survival", "escape", "hostage", "lawyer", "prison", "corruption", "blackmail", "journalist", "doctor", "nurse",
+  "satire", "parody", "biography", "historical figure", "based on true story", "period drama", "neo-noir", "film noir",
+]);
 
 /** How much each kind of shared feature says about taste. */
 const FEATURE_WEIGHT = { d: 2.4, c: 1.1, k: 1.0, g: 0.35, y: 0.3 } as const;
@@ -199,7 +218,7 @@ export async function letterboxdPick(req: PickRequest): Promise<PickResult> {
   const notes: string[] = [];
   const rand = rng(req.seed ?? Date.now());
   const genreIds = (req.genres ?? []).filter((g) => GENRES.some((x) => x.id === g)).slice(0, 2);
-  const exclude = new Set(req.exclude ?? []);
+  const exclude = new Set([...(req.exclude ?? []), ...(req.passed ?? [])]);
   const watched = new Set(req.excludeTitles ?? []);
   const services = new Set(req.region ? (req.services ?? []) : []);
 
@@ -254,12 +273,29 @@ export async function letterboxdPick(req: PickRequest): Promise<PickResult> {
       const e = profile.get(ft.key);
       if (!e) continue;
       const commonness = e.n / total;
-      const contrib = e.w * FEATURE_WEIGHT[ft.kind] * (1 - 0.6 * commonness);
+      const generic = ft.kind === "k" && GENERIC_KEYWORDS.has(ft.label.toLowerCase());
+      const contrib = e.w * FEATURE_WEIGHT[ft.kind] * (1 - 0.6 * commonness) * (generic ? 0.35 : 1);
       s += contrib;
       hits.push({ ft, e, contrib });
     }
     return { score: s / Math.sqrt(Math.max(4, feats.length)), hits };
   };
+
+  // Films they skipped this session push the profile gently away from what those films share
+  // (if all four were bleak crime films, tonight probably isn't a crime night).
+  const passedIds = (req.passed ?? []).slice(-16);
+  const passedDetails = (await mapLimit(passedIds, 8, (id) => getMovieDetails(id).catch(() => null))).filter(
+    (d): d is MovieDetails => d !== null,
+  );
+  const PASS_WEIGHT = -0.45;
+  for (const d of passedDetails) {
+    for (const ft of featuresOf(d)) {
+      if (ft.kind === "y") continue;
+      const e = profile.get(ft.key) ?? { w: 0, n: 0, films: [] };
+      e.w += PASS_WEIGHT;
+      profile.set(ft.key, e); // n unchanged: passes shouldn't make a feature look common
+    }
+  }
 
   /* 3. Collaborative votes from TMDB recommendations. */
   const votes = new Map<number, { score: number; from: { title: string; rating: number; w: number }[]; summary: MovieSummary }>();
@@ -359,10 +395,22 @@ export async function letterboxdPick(req: PickRequest): Promise<PickResult> {
   const vMax = maxOf(cands.map((c) => c.vote));
   const cMax = maxOf(cands.map((c) => Math.abs(c.content.score)));
   const mix = req.source === "watchlist" ? { v: 0.35, c: 0.5, q: 0.15 } : { v: 0.5, c: 0.35, q: 0.15 };
+  // Their usual level: the TMDB rating of films they love. Someone whose five-stars mostly sit
+  // above 8 gets a gentle nudge towards acclaimed films; anything at or above their level is fine.
+  // Kept small on purpose: plenty of people love a 6.5 cult film.
+  const lovedTmdb = rated.filter((x) => x.w > 0 && (x.d.vote_count ?? 0) > 50).map((x) => ({ va: x.d.vote_average ?? 0, w: x.w }));
+  const level = lovedTmdb.length >= 3 ? lovedTmdb.reduce((a, x) => a + x.va * x.w, 0) / lovedTmdb.reduce((a, x) => a + x.w, 0) : null;
+  const levelFit = (d: MovieDetails) => {
+    if (level === null) return 0;
+    const gap = level - 0.3 - (d.vote_average ?? 0); // a little leeway below their average
+    return gap <= 0 ? 0 : -Math.min(1, gap / 1.5);
+  };
+  const LEVEL_WEIGHT = 0.1;
   const scored = cands
     .map((c) => {
       const saved = req.source === "new" && inTitleSet(watchlistKeys, c.d.title, c.d.release_date?.slice(0, 4));
-      const s = mix.v * (c.vote / vMax) + mix.c * (c.content.score / cMax) + mix.q * quality(c.d) + (saved ? 0.05 : 0);
+      const s =
+        mix.v * (c.vote / vMax) + mix.c * (c.content.score / cMax) + mix.q * quality(c.d) + LEVEL_WEIGHT * levelFit(c.d) + (saved ? 0.05 : 0);
       return { ...c, s, saved };
     })
     .sort((a, b) => b.s - a.s);
@@ -446,7 +494,7 @@ export async function letterboxdPick(req: PickRequest): Promise<PickResult> {
       const best = [...v.from].sort((a, b) => b.rating - a.rating).slice(0, 2);
       out.push(`Because you loved ${list(best.map((f) => `${f.title} (${stars(f.rating)})`))}`);
     }
-    const themes = pos.filter((h) => h.ft.kind === "k" && h.e.n >= 2).slice(0, 2);
+    const themes = pos.filter((h) => h.ft.kind === "k" && h.e.n >= 2 && !GENERIC_KEYWORDS.has(h.ft.label.toLowerCase())).slice(0, 2);
     if (themes.length && out.length < 2) {
       out.push(`Themes you keep rating highly: ${list(themes.map((h) => h.ft.label.toLowerCase()))}`);
     }

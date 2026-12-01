@@ -54,6 +54,12 @@ How the pick is scored (`src/lib/lbpick.ts`), a hybrid of three signals:
 2. **Content profile.** Directors, lead cast, keywords, genres and decade from everything you rated, carrying those weights. Directors and keywords count most, genres least.
 3. **Collaborative votes.** TMDB's recommendations for each rated film are votes (disliked films vote against), damped by popularity so blockbusters don't win by default.
 
+A gentle personal-level nudge: if the films you love mostly sit around, say, 8 on TMDB, picks well below that lose a little ground (10% weight; anything at or above your level is unaffected).
+
+**Pick again** never repeats anything shown this visit, and treats the pick and runners-up you moved past as mild negative feedback, so the next batch leans away from what they had in common. Changing a filter resets that feedback; "Seen it" films don't count against.
+
+Very common TMDB keywords ("murder", "love", "police") count less and never appear as reasons.
+
 Signals are normalised and blended (the watchlist leans on the profile, "Something new" on votes), the pick is a softmax draw from the top five, and runners-up are chosen to differ from it (MMR). If your favourites barely cover a chosen genre, the genre's best-loved films are added and ranked by your profile.
 
 - **From my watchlist:** a random slice of about 50 watchlist films, filtered by genre, length, era and streaming services.
